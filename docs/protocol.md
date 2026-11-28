@@ -392,9 +392,12 @@ receives 95% of its floors. When `V <= P` (a **shortfall**) every miner receives
 floors are paid pro rata and there is no surplus.
 
 The **pricing snapshot** for a weight block has three inputs. The daily miner emission is
-`7200 x alpha_out_emission x 0.41 x` the mechanism's share of the emission split. Alpha's TAO price
-is the chain's moving average, `SubnetMovingPrice` (about an eight-hour half-life for SN93), not
-the pool's spot `tao_in / alpha_in`, so one block's trading cannot move it. Both are read from
+`7200 x alpha_out_emission x miner share x` the mechanism's share of the emission split, where the
+miner share is the miner slot of the subnet's `SubnetEmissionWeights` (u64 parts of one). The owner
+sets that split, so burn, recycle and gamma shares to other subnets reduce it; SN93 has paid 40.70%
+to miners since block 9,607,465. Alpha's TAO price is the chain's moving average,
+`SubnetMovingPrice` (about an eight-hour half-life for SN93), not the pool's spot
+`tao_in / alpha_in`, so one block's trading cannot move it. All are read from
 finalized state at that block. TAO/USD comes from CoinGecko; a failed request reuses the last quote,
 read back from the validator's stored allocations after a restart, for up to 7,200 blocks (a day).
 A snapshot is fixed once per block. When no snapshot is available, all weight is

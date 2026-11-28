@@ -158,6 +158,12 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ### Fixed
 
+- The pricing snapshot reads the miner share from the subnet's `SubnetEmissionWeights` at the
+  weight block instead of assuming 41%. Since SN93's owner pays gamma shares to other subnets the
+  miner slot is 40.70%, so the old constant overstated the emission value by 0.74% and paid every
+  miner 94.3% of its floors instead of 95%, giving the difference to the top miner. Weights change
+  by that much once validators upgrade; an unreadable split fails the snapshot closed, as other
+  unusable emission inputs do.
 - Automatic updates no longer swap in a release whose validator refuses to start. The candidate
   check now also runs the startup settings check, so a validator missing a setting the candidate
   requires keeps running instead of being stopped and restored every update interval.
