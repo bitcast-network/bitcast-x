@@ -22,8 +22,11 @@ from bitcast_x.protocol import (
 
 _GLOBAL_MAX_SUBNET_COUNT = 4096
 _BLOCKS_PER_DAY = 7200
-# Subnet emission splits 18% to the owner and the rest evenly between miners and validators.
-_MINER_EMISSION_SHARE = 0.41
+# `SubnetEmissionWeights` storage (not in SDK 11.0.2's catalog): the subnet's emission split as
+# [burn, recycle, owner, validator, miner] in u64 parts of one; any gamma shares make up the rest.
+_EMISSION_WEIGHTS = ("SubtensorModule", "SubnetEmissionWeights")
+_EMISSION_WEIGHT_ONE = 2**64 - 1
+_MINER_SLOT = 4
 _RAO_PER_ALPHA = 1_000_000_000
 # The runtime encodes the moving price as I96F32, with 32 fractional bits.
 _I96F32_ONE = 1 << 32
@@ -328,10 +331,11 @@ class BittensorChain:
     async def miner_emission_pricing(self, *, block: int) -> tuple[float, float]:
         """Return this mechanism's daily miner emission in alpha and alpha's TAO price.
 
-        The price is the chain's moving average (``SubnetMovingPrice``, about an
-        eight-hour half-life), not the pool's spot ratio, so one block's trading
-        cannot move it. Both come from finalized state at ``block``, so every
-        validator reading the same block gets the same values.
+        The miner share is the subnet's miner slot in ``SubnetEmissionWeights``, which the owner
+        can change (burn, recycle and gamma shares come out of it). The price is the chain's
+        moving average (``SubnetMovingPrice``, about an eight-hour half-life), not the pool's
+        spot ratio, so one block's trading cannot move it. All come from finalized state at
+        ``block``, so every validator reading the same block gets the same values.
         """
 
         client = await self._client.at(block)
@@ -339,7 +343,13 @@ class BittensorChain:
             runtime_api.SubnetInfoRuntimeApi.get_dynamic_info, [self.netuid]
         )
         split = await client.subnets.mechanism_emission_split(netuid=self.netuid)
-        if not isinstance(dynamic, Mapping) or not isinstance(split, list):
+        weights = await client.query(_EMISSION_WEIGHTS, [self.netuid])
+        if (
+            not isinstance(dynamic, Mapping)
+            or not isinstance(split, list)
+            or not isinstance(weights, list)
+            or len(weights) != _MINER_SLOT + 1
+        ):
             raise ChainOperationError("subnet emission inputs are unavailable")
         alpha_out_rao = int(dynamic.get("alpha_out_emission", 0))
         moving_price = dynamic.get("moving_price")
@@ -347,18 +357,19 @@ class BittensorChain:
             int(moving_price.get("bits", 0)) if isinstance(moving_price, Mapping) else 0
         )
         split_total = sum(int(item) for item in split)
+        miner_parts = int(weights[_MINER_SLOT])
         if (
             alpha_out_rao <= 0
             or moving_price_bits <= 0
             or split_total <= 0
             or self.mechanism_id >= len(split)
             or int(split[self.mechanism_id]) <= 0
+            or not 0 < miner_parts <= _EMISSION_WEIGHT_ONE
         ):
             raise ChainOperationError("subnet emission inputs are invalid")
         ratio = int(split[self.mechanism_id]) / split_total
-        daily_miner_alpha = (
-            _BLOCKS_PER_DAY * (alpha_out_rao / _RAO_PER_ALPHA) * _MINER_EMISSION_SHARE * ratio
-        )
+        miner_share = miner_parts / _EMISSION_WEIGHT_ONE
+        daily_miner_alpha = _BLOCKS_PER_DAY * (alpha_out_rao / _RAO_PER_ALPHA) * miner_share * ratio
         return daily_miner_alpha, moving_price_bits / _I96F32_ONE
 
     async def submit_commitment(self, wallet: Any, envelope: OnChainEnvelope) -> Any:

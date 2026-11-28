@@ -451,12 +451,13 @@ async def test_unregistered_commitment_signer_is_ignored_at_finalized_block() ->
 
 
 class EmissionClient:
-    """Expose one historical subnet pool and mechanism emission split."""
+    """Expose one historical subnet pool, mechanism split and subnet emission split."""
 
-    def __init__(self, dynamic: dict[str, Any], split: list[int]) -> None:
+    def __init__(self, dynamic: dict[str, Any], split: list[int], weights: Any = None) -> None:
         self.subnets = self
         self.dynamic = dynamic
         self.split = split
+        self.weights = SN93_EMISSION_WEIGHTS if weights is None else weights
         self.at_block: int | None = None
 
     async def at(self, block: int) -> "EmissionClient":
@@ -470,6 +471,16 @@ class EmissionClient:
     async def mechanism_emission_split(self, *, netuid: int) -> list[int]:
         assert netuid == 93
         return self.split
+
+    async def query(self, item: tuple[str, str], params: list[Any]) -> Any:
+        assert tuple(item) == ("SubtensorModule", "SubnetEmissionWeights")
+        assert params == [93]
+        return self.weights
+
+
+# SN93's SubnetEmissionWeights since block 9,607,465: owner 18%, validator 41%, miner 40.70%,
+# with 0.15% gamma each to SN53 and SN117 making up the rest of u64::MAX.
+SN93_EMISSION_WEIGHTS = [0, 0, 3320329489486196244, 7563207292111677685, 7507867059890549032]
 
 
 SN93_POOL = {
@@ -488,27 +499,49 @@ async def test_miner_emission_pricing_reads_moving_price_and_mechanism_share_at_
     daily_alpha, alpha_price_tao = await chain.miner_emission_pricing(block=9_266_414)
 
     assert client.at_block == 9_266_414
-    # 7200 blocks x 1 alpha x 41% miner share x mechanism 1's 98% split.
-    assert daily_alpha == pytest.approx(7200 * 0.41 * 64224 / 65535)
+    # 7200 blocks x 1 alpha x the on-chain 40.70% miner slot x mechanism 1's 98% split.
+    assert daily_alpha == pytest.approx(7200 * 0.4070022888532845 * 64224 / 65535)
     # The moving average (82_305_291 / 2**32), not the pool's spot tao_in / alpha_in.
     assert alpha_price_tao == pytest.approx(0.01916319, rel=1e-6)
     assert alpha_price_tao != pytest.approx(SN93_POOL["tao_in"] / SN93_POOL["alpha_in"], rel=1e-6)
 
 
+async def test_miner_emission_pricing_follows_owner_changes_to_the_miner_slot() -> None:
+    # Before any gamma share SN93 ran owner 18% / validator 41% / miner 41% (41.00023% exactly).
+    before = [0, 0, 3320329489486196244, 7563207292111677685, 7563207292111677686]
+    old = BittensorChain(
+        EmissionClient(SN93_POOL, [1311, 64224], before), netuid=93, mechanism_id=1
+    )
+    now = BittensorChain(EmissionClient(SN93_POOL, [1311, 64224]), netuid=93, mechanism_id=1)
+
+    full, _ = await old.miner_emission_pricing(block=1)
+    reduced, _ = await now.miner_emission_pricing(block=2)
+
+    assert full == pytest.approx(7200 * (7563207292111677686 / (2**64 - 1)) * 64224 / 65535)
+    assert reduced / full == pytest.approx(7507867059890549032 / 7563207292111677686)
+
+
 @pytest.mark.parametrize(
-    ("dynamic", "split"),
+    ("dynamic", "split", "weights"),
     [
-        ({**SN93_POOL, "moving_price": {"bits": 0}}, [1311, 64224]),
-        ({key: value for key, value in SN93_POOL.items() if key != "moving_price"}, [1311, 64224]),
-        ({**SN93_POOL, "alpha_out_emission": 0}, [1311, 64224]),
-        (SN93_POOL, [65535]),
-        (SN93_POOL, [65535, 0]),
+        ({**SN93_POOL, "moving_price": {"bits": 0}}, [1311, 64224], None),
+        (
+            {key: value for key, value in SN93_POOL.items() if key != "moving_price"},
+            [1311, 64224],
+            None,
+        ),
+        ({**SN93_POOL, "alpha_out_emission": 0}, [1311, 64224], None),
+        (SN93_POOL, [65535], None),
+        (SN93_POOL, [65535, 0], None),
+        (SN93_POOL, [1311, 64224], [0, 0, 0, 0]),
+        (SN93_POOL, [1311, 64224], [0, 0, 3320329489486196244, 2**64 - 1 - 3320329489486196244, 0]),
+        (SN93_POOL, [1311, 64224], "unavailable"),
     ],
 )
 async def test_miner_emission_pricing_fails_closed_on_unusable_inputs(
-    dynamic: dict[str, Any], split: list[int]
+    dynamic: dict[str, Any], split: list[int], weights: Any
 ) -> None:
-    chain = BittensorChain(EmissionClient(dynamic, split), netuid=93, mechanism_id=1)
+    chain = BittensorChain(EmissionClient(dynamic, split, weights), netuid=93, mechanism_id=1)
 
     with pytest.raises(ChainOperationError, match="emission inputs"):
         await chain.miner_emission_pricing(block=1)
