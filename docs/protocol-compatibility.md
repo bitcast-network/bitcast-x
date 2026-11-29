@@ -26,6 +26,16 @@ strings are consensus-visible contracts.
   reconciliation rows and publications byte-for-byte. No validator database schema change is needed.
   A rollback after storing campaigns with a populated `required_link` is not safe: old strict
   models cannot read that new contract or the new `required_link_missing` reason.
+- Campaign manifest v6 adds optional `client_whitelist`, and allows a null `max_members` only
+  alongside it. Upgraded clients read v6 only; explicit retired v3/v4/v5 URLs map to v6, and a
+  cached v5 manifest is a cache miss. The publisher keeps serving v4 and v5 unchanged and leaves
+  client-whitelist campaigns out of them, so validators that have not upgraded skip those campaigns
+  rather than apply pool-rank eligibility. Briefs must not set `client_whitelist` until validators
+  have upgraded. Records omit an unset whitelist, so existing contracts stay byte-identical and the
+  validator database schema is unchanged. No reason string is added: a creator outside the
+  whitelist fails as `creator_not_eligible_for_campaign`. Rollback is safe until a whitelist
+  contract is stored. With a whitelist, a missing `max_members` is a contract change, not the
+  pre-cutoff placeholder that stored contracts may still compare equal through.
 - `required_link` evidence is the links written out in the post text plus the destination of
   every `https://t.co/<alphanumeric>` short link, each looked up once with a cached HEAD that
   never follows redirects; only an absolute HTTP(S) redirect destination is accepted. Desearch URL

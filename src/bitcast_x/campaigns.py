@@ -27,6 +27,7 @@ from bitcast_x.campaign_urls import (
     CAMPAIGN_FEED_URL,
     LEGACY_CAMPAIGN_FEED_URL,
     RETIRED_V4_CAMPAIGN_FEED_URL,
+    RETIRED_V5_CAMPAIGN_FEED_URL,
 )
 from bitcast_x.errors import ProtocolError
 from bitcast_x.http import read_bounded
@@ -143,18 +144,34 @@ class CampaignRecord(BaseModel):
     prompt_version: Literal[1, 2, 5, 6] = 1
     max_tweets_per_creator: int | None = Field(default=None, ge=1)
     max_members: int | None = Field(default=None, ge=1)
+    client_whitelist: tuple[str, ...] | None = Field(default=None, min_length=1)
     cap: float | None = Field(default=None, gt=0, le=1)
     emission_start_block: int | None = Field(default=None, ge=0)
     emission_end_block: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
-    def omit_absent_required_link(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """Preserve stored contracts and cache keys for campaigns predating required links."""
+    def omit_absent_optional_rules(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Preserve stored contracts and cache keys for campaigns predating these rules."""
 
         serialized: dict[str, Any] = handler(self)
         if self.required_link is None:
             serialized.pop("required_link", None)
+        if self.client_whitelist is None:
+            serialized.pop("client_whitelist", None)
         return serialized
+
+    @field_validator("client_whitelist")
+    @classmethod
+    def validate_client_whitelist(cls, value: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        """Require the client's chosen creators as unique immutable numeric X IDs."""
+
+        if value is None:
+            return None
+        if any(not item.isdigit() for item in value):
+            raise ValueError("client_whitelist must use immutable numeric X IDs")
+        if len(set(value)) != len(value):
+            raise ValueError("client_whitelist X IDs must be unique")
+        return value
 
     @model_validator(mode="before")
     @classmethod
@@ -308,11 +325,11 @@ class EcosystemMapReference(BaseModel):
 
 
 class CampaignManifest(BaseModel):
-    """Small protocol-v5 index whose maps are fetched only when needed."""
+    """Small protocol-v6 index whose maps are fetched only when needed."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    protocol_version: Literal[5] = Field(default=5, frozen=True)
+    protocol_version: Literal[6] = Field(default=6, frozen=True)
     snapshot_id: str = Field(min_length=1, max_length=256)
     published_at: datetime
     campaigns: tuple[CampaignRecord, ...]
@@ -333,8 +350,10 @@ class CampaignManifest(BaseModel):
         identities = [(item.ecosystem_id, item.run_id) for item in self.ecosystem_maps]
         if len(set(identities)) != len(identities):
             raise ValueError("ecosystem map references must be unique")
-        if any(item.max_members is None for item in self.campaigns):
-            raise ValueError("manifest v5 campaigns must define max_members")
+        if any(
+            item.max_members is None and item.client_whitelist is None for item in self.campaigns
+        ):
+            raise ValueError("manifest v6 campaigns must define max_members or client_whitelist")
         return self
 
 
@@ -435,14 +454,23 @@ def eligible_creator_ids_for_campaign(
     *,
     ecosystem_id: str | None = None,
 ) -> frozenset[str]:
-    """Union the top-ranked creator IDs from every map active during the campaign."""
+    """Return the creators who may earn from the campaign.
 
-    return frozenset(
+    Pool eligibility unions the top-ranked creator IDs from every map active during the
+    campaign. A client whitelist narrows that set, or replaces it when the campaign has no
+    ``max_members`` cutoff; the campaign's pools then only supply scoring influence.
+    """
+
+    whitelist = campaign.client_whitelist
+    if whitelist is not None and campaign.max_members is None:
+        return frozenset(whitelist)
+    ranked = frozenset(
         creator_x_id
         for ecosystem in ecosystem_maps_for_campaign(feed, campaign)
         if ecosystem_id is None or ecosystem.ecosystem_id == ecosystem_id
         for creator_x_id in eligible_creator_ids_in_map(ecosystem, campaign.max_members)
     )
+    return ranked if whitelist is None else ranked.intersection(whitelist)
 
 
 def considered_accounts_for_campaign(
@@ -518,10 +546,15 @@ class CampaignFeedClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         normalized_url = url.rstrip("/")
-        # Explicit retired public endpoints must read the link-aware manifest.
+        # Explicit retired public endpoints must read the current manifest.
         self.url = (
             CAMPAIGN_FEED_URL
-            if normalized_url in {LEGACY_CAMPAIGN_FEED_URL, RETIRED_V4_CAMPAIGN_FEED_URL}
+            if normalized_url
+            in {
+                LEGACY_CAMPAIGN_FEED_URL,
+                RETIRED_V4_CAMPAIGN_FEED_URL,
+                RETIRED_V5_CAMPAIGN_FEED_URL,
+            }
             else normalized_url
         )
         self.cache_path = cache_path

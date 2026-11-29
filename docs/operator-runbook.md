@@ -31,10 +31,11 @@ verify already committed preclaim history; they are separate from retired legacy
 Preview state is kept in `preview.sqlite3`. A `preview-cache` directory left by an earlier
 release is imported on first start and can be deleted once rollback is no longer needed.
 
-Campaign clients now read `https://bitcast-api.bitcast.network/api/v2/public/x/campaign-manifest-v5`.
-Explicit retired v3 and v4 feed URLs are automatically mapped to v5; old manifest caches are
-refetched. Upgrade validators before publishing any brief with `required_link`; v4 remains
-available to older validators but does not expose that requirement. Upgrade miners by hand.
+Campaign clients now read `https://bitcast-api.bitcast.network/api/v2/public/x/campaign-manifest-v6`.
+Explicit retired v3, v4 and v5 feed URLs are automatically mapped to v6; old manifest caches are
+refetched. Upgrade validators before publishing any brief with `required_link` or
+`client_whitelist`; v4 and v5 remain available to older validators but leave out client-whitelist
+campaigns, and v4 does not expose `required_link`. Upgrade miners by hand.
 The validator stores resolved t.co destinations in `short-links.json` beside `validator.sqlite3`.
 Preview and settlement share this bounded, atomically written cache; unreadable files are logged
 and rebuilt. Backups need not include it, but retaining it avoids repeat HEAD requests. The
