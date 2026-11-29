@@ -6,6 +6,16 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ## [3.1.0] - Unreleased
 
+### Client whitelists
+
+- Read campaign manifest v6, which adds optional `client_whitelist`: numeric X IDs chosen by the
+  client running the campaign. With `max_members` a creator must be whitelisted and within the
+  pool rank cutoff; without it the whitelist alone decides eligibility and pools only supply
+  scoring influence. Explicit retired v3/v4/v5 URLs map to v6; the publisher keeps v4/v5 unchanged
+  and omits whitelist campaigns from them. Unset whitelists are omitted from serialized contracts,
+  so existing state stays byte-identical; validator SQLite schema is unchanged. Deploy validators
+  before setting the field on briefs.
+
 ### Required campaign links
 
 - Read campaign manifest v5, retaining the required `max_members` cutoff and automatically

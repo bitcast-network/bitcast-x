@@ -16,6 +16,7 @@ from bitcast_x.campaign_urls import (
     CAMPAIGN_FEED_URL,
     LEGACY_CAMPAIGN_FEED_URL,
     RETIRED_V4_CAMPAIGN_FEED_URL,
+    RETIRED_V5_CAMPAIGN_FEED_URL,
 )
 from bitcast_x.campaigns import (
     CampaignFeed,
@@ -76,7 +77,7 @@ def _manifest() -> dict[str, object]:
     campaigns = deepcopy(FEED["campaigns"])
     campaigns[0]["max_members"] = 1  # type: ignore[index]
     return {
-        "protocol_version": 5,
+        "protocol_version": 6,
         "snapshot_id": "snapshot-1",
         "published_at": FEED["published_at"],
         "campaigns": campaigns,
@@ -148,6 +149,9 @@ def test_campaign_contract_accepts_supported_prompt_versions(supported: int) -> 
         pytest.param(
             lambda value: value.update({"protocol_version": 4}), "protocol_version", id="v4"
         ),
+        pytest.param(
+            lambda value: value.update({"protocol_version": 5}), "protocol_version", id="v5"
+        ),
     ],
 )
 def test_manifest_rejects_retired_or_incomplete_documents(mutation: object, message: str) -> None:
@@ -213,6 +217,70 @@ def test_campaign_rank_eligibility_unions_top_n_across_overlapping_maps() -> Non
     assert eligible_creator_ids_for_campaign(snapshot, campaign) == frozenset({"10", "20"})
 
 
+def _whitelist_feed(**campaign_fields: object) -> tuple[CampaignFeed, CampaignRecord]:
+    """A one-map feed ranking creator 10 above 20, with creator 30 outside the map."""
+
+    campaign = CampaignFeed.model_validate(FEED).campaigns[0].model_copy(update=campaign_fields)
+    ecosystem = EcosystemMap(
+        ecosystem_id="example",
+        name="Example",
+        eligible_creator_x_ids=("10", "20"),
+        updated_at="2026-08-01T12:00:00Z",
+        accounts=(
+            SocialAccount(x_id="10", username="first", influence=2.0),
+            SocialAccount(x_id="20", username="second", influence=1.0),
+        ),
+    )
+    snapshot = CampaignFeed.model_validate(FEED).model_copy(
+        update={"campaigns": (campaign,), "ecosystem_maps": (ecosystem,)}
+    )
+    return snapshot, campaign
+
+
+def test_client_whitelist_with_cutoff_requires_both_whitelist_and_rank() -> None:
+    snapshot, campaign = _whitelist_feed(max_members=1, client_whitelist=("20", "10", "30"))
+    assert eligible_creator_ids_for_campaign(snapshot, campaign) == frozenset({"10"})
+
+    snapshot, campaign = _whitelist_feed(max_members=2, client_whitelist=("20", "30"))
+    assert eligible_creator_ids_for_campaign(snapshot, campaign) == frozenset({"20"})
+
+
+def test_client_whitelist_without_cutoff_ignores_pool_rank() -> None:
+    snapshot, campaign = _whitelist_feed(max_members=None, client_whitelist=("30", "20"))
+
+    assert eligible_creator_ids_for_campaign(snapshot, campaign) == frozenset({"20", "30"})
+    assert eligible_creator_ids_for_campaign(
+        snapshot, campaign, ecosystem_id="example"
+    ) == frozenset({"20", "30"})
+
+
+@pytest.mark.parametrize(
+    ("whitelist", "message"),
+    [((), "at least 1"), (("12", "12"), "unique"), (("@alice",), "numeric")],
+)
+def test_client_whitelist_rejects_empty_duplicate_or_handle_entries(
+    whitelist: tuple[str, ...], message: str
+) -> None:
+    payload = deepcopy(FEED["campaigns"][0])  # type: ignore[index]
+    payload["client_whitelist"] = list(whitelist)
+
+    with pytest.raises(ValidationError, match=message):
+        CampaignRecord.model_validate(payload)
+
+
+def test_manifest_accepts_whitelist_only_campaigns_without_a_cutoff() -> None:
+    payload = _manifest()
+    campaign = payload["campaigns"][0]  # type: ignore[index]
+    campaign["max_members"] = None
+    campaign["client_whitelist"] = ["30"]
+
+    parsed = CampaignManifest.model_validate(payload).campaigns[0]
+
+    assert parsed.max_members is None
+    assert parsed.client_whitelist == ("30",)
+    assert parsed.model_dump(mode="json")["client_whitelist"] == ["30"]
+
+
 async def test_rejects_oversized_snapshot_without_replacing_cache(tmp_path: Path) -> None:
     async def handler(_request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"x" * 101)
@@ -227,8 +295,10 @@ async def test_rejects_oversized_snapshot_without_replacing_cache(tmp_path: Path
     assert path.exists() is False
 
 
-@pytest.mark.parametrize("url", (LEGACY_CAMPAIGN_FEED_URL, RETIRED_V4_CAMPAIGN_FEED_URL))
-async def test_retired_feed_url_reads_the_v5_manifest(tmp_path: Path, url: str) -> None:
+@pytest.mark.parametrize(
+    "url", (LEGACY_CAMPAIGN_FEED_URL, RETIRED_V4_CAMPAIGN_FEED_URL, RETIRED_V5_CAMPAIGN_FEED_URL)
+)
+async def test_retired_feed_url_reads_the_v6_manifest(tmp_path: Path, url: str) -> None:
     requests: list[str] = []
 
     async def handler(request: httpx.Request) -> httpx.Response:
@@ -242,7 +312,7 @@ async def test_retired_feed_url_reads_the_v5_manifest(tmp_path: Path, url: str) 
     assert campaigns[0].access.campaign_id == "campaign-1"
     assert campaigns[0].max_members == 1
     # Listing campaigns reads only the manifest, never the referenced maps.
-    assert requests == ["/api/v2/public/x/campaign-manifest-v5"]
+    assert requests == ["/api/v2/public/x/campaign-manifest-v6"]
 
 
 async def test_split_feed_downloads_each_map_once_then_uses_digest_cache(tmp_path: Path) -> None:

@@ -278,6 +278,31 @@ async def test_identity_participant_exclusion_uses_id_not_handle() -> None:
     assert result[0].details == ()
 
 
+class InviteeX(IdentityX):
+    """An invited author who appears in no ecosystem map."""
+
+    async def fetch_tweet_by_id(self, tweet_id: str) -> TweetFetch:
+        result = await super().fetch_tweet_by_id(tweet_id)
+        assert result.tweet is not None
+        return result.model_copy(
+            update={"tweet": result.tweet.model_copy(update={"author_x_id": "4"})}
+        )
+
+
+async def test_whitelisted_author_outside_the_map_scores_from_minimum_influence() -> None:
+    snapshot = identity_feed()
+    whitelisted = snapshot.campaigns[0].model_copy(update={"client_whitelist": ("4",)})
+    snapshot = snapshot.model_copy(
+        update={"campaigns": (whitelisted,), "ecosystem_maps": snapshot.ecosystem_maps[:1]}
+    )
+
+    result = (await AttributionScorer(InviteeX()).score(snapshot, [accepted("999")]))[0]
+
+    # Minimum map influence 2.0 doubled, plus alice's quote (10 x 3) and bob's retweet (5.5).
+    assert result.author_influence == 2.0
+    assert result.score == 39.5
+
+
 async def test_uses_max_tweet_time_and_current_influence_and_excludes_self() -> None:
     result = (await AttributionScorer(FakeX()).score(feed(), [accepted("999")]))[0]
 

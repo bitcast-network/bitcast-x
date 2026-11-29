@@ -42,7 +42,7 @@ Several version numbers cover different boundaries and must not be conflated:
 
 | Boundary | Current version | Meaning |
 | --- | --- | --- |
-| Campaign manifest | `5` | Adds optional `required_link`; retains required top-`max_members` cutoff |
+| Campaign manifest | `6` | Adds optional `client_whitelist`; `max_members` becomes optional only with a whitelist |
 | Validator-to-miner HTTP | `3` | `/v3/batches` includes each batch's claimed finalized chain position |
 | Temporary HTTP overlap | `2` | `/v2/batches` returns the same complete batches without positions |
 | Claim event | `2` | Strict claim schema and draft-commitment hashing |
@@ -59,7 +59,7 @@ commitment envelope is in
 
 ## Public campaign input
 
-The configured campaign URL returns a v5 manifest. Each map reference includes its ecosystem ID,
+The configured campaign URL returns a v6 manifest. Each map reference includes its ecosystem ID,
 activation time, byte size, path, and `sha256-<hex>` digest. Miners may list campaigns without
 downloading maps. Validators download the maps needed for scoring, enforce the response-size bound,
 and verify each digest before caching. After a complete map is verified, validators durably bind its
@@ -73,9 +73,17 @@ Each campaign configures:
 - `campaign_id`, `mechanism_id`, and `mining_protocol`;
 - the UTC open/close interval and finalized `scoring_close_block`;
 - an optional `exclusive_miner_hotkey`;
-- eligible ecosystem pools, their historical maps, and a positive `max_members` cutoff;
+- eligible ecosystem pools, their historical maps, and a positive `max_members` cutoff, which may
+  be omitted only when the campaign has a `client_whitelist`;
 - brief text, required terms, language, tag, quoted-tweet, keyword, and prompt-version rules;
 - reward pool, optional per-creator tweet limit, and emission block interval.
+
+`client_whitelist` is an optional list of unique numeric X user IDs chosen by the client running
+the campaign. Missing/null leaves pool-rank eligibility unchanged. With a `max_members` cutoff, a
+creator must be on the whitelist and pass the rank rule above; without one, being on the whitelist
+is sufficient and the campaign's pools only supply scoring influence. An eligible author absent
+from the scoring map receives the map's minimum considered influence, as before. The list is
+public. A creator outside it fails with `creator_not_eligible_for_campaign`.
 
 `required_link` is an optional nullable string of 1–255 characters without whitespace. When set,
 an expanded post-link destination must contain it after both strings are casefolded, stripped of

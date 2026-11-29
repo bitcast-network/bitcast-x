@@ -11,7 +11,11 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from bitcast_x.campaign_urls import CAMPAIGN_FEED_URL, RETIRED_V4_CAMPAIGN_FEED_URL
+from bitcast_x.campaign_urls import (
+    CAMPAIGN_FEED_URL,
+    RETIRED_V4_CAMPAIGN_FEED_URL,
+    RETIRED_V5_CAMPAIGN_FEED_URL,
+)
 from bitcast_x.campaigns import CampaignFeed, CampaignFeedClient, CampaignRecord, _map_digest
 from bitcast_x.chain import ChainCommitment
 from bitcast_x.protocol import (
@@ -46,6 +50,7 @@ MUTABLE_CAMPAIGN_FIELDS = (
     "tag",
     "quoted_tweet_id",
     "required_link",
+    "client_whitelist",
     "inclusion_keywords",
     "prompt_version",
     "max_tweets_per_creator",
@@ -97,6 +102,7 @@ def mutate_campaign_contract(record: CampaignRecord, field: str) -> CampaignReco
         "tag": "#tag",
         "quoted_tweet_id": "123",
         "required_link": "example.org/product",
+        "client_whitelist": ("123",),
         "inclusion_keywords": ("keyword",),
         "prompt_version": 2,
         "max_tweets_per_creator": 2,
@@ -250,6 +256,23 @@ def test_frozen_results_replay_when_only_one_contract_has_a_rank_cutoff(
     assert store.campaign_rewards("same", contract) is not None
 
 
+def test_whitelist_only_contract_does_not_match_a_ranked_contract_after_freeze(
+    tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    # Without a whitelist a missing cutoff is a legacy placeholder; with one it means
+    # whitelist-only eligibility, so adding a cutoff after rewards freeze is a mutation.
+    store = ValidatorStore(tmp_path / "validator.sqlite3")
+    frozen = campaign("same").model_copy(update={"client_whitelist": ("456",)})
+    store.bind_campaign_protocols((frozen,))
+    freeze_positive_campaign(store, frozen)
+
+    with caplog.at_level("ERROR"):
+        bound = store.bind_campaign_protocols((frozen.model_copy(update={"max_members": 150}),))
+
+    assert bound == (frozen,)
+    assert "using frozen contract campaign=same" in caplog.text
+
+
 def test_featured_pin_does_not_freeze_campaign_contract(tmp_path) -> None:
     """A pinned featured tweet never blocks a campaign edit before settlement.
 
@@ -376,11 +399,13 @@ def test_old_contract_serialization_and_binding_are_unchanged(
     payload = json.loads(OLD_CAMPAIGN_JSON)
     if explicit_null:
         payload["required_link"] = None
+        payload["client_whitelist"] = None
     record = CampaignRecord.model_validate(payload)
     assert record.model_dump_json() == OLD_CAMPAIGN_JSON
     assert record.model_dump(mode="json") == json.loads(OLD_CAMPAIGN_JSON)
-    assert "required_link" not in record.model_dump()
-    assert "required_link" not in feed(record).model_dump()["campaigns"][0]
+    for field in ("required_link", "client_whitelist"):
+        assert field not in record.model_dump()
+        assert field not in feed(record).model_dump()["campaigns"][0]
     store = ValidatorStore(tmp_path / "validator.sqlite3")
     with sqlite3.connect(store.path) as connection:
         connection.execute(
@@ -479,7 +504,7 @@ async def test_required_link_upgrade_preserves_old_state_and_enforces_new_campai
     )
     digest = _map_digest(ecosystem)
     manifest = {
-        "protocol_version": 5,
+        "protocol_version": 6,
         "snapshot_id": "upgrade",
         "published_at": NOW.isoformat(),
         "campaigns": [json.loads(OLD_CAMPAIGN_JSON), linked_payload],
@@ -610,3 +635,183 @@ async def test_required_link_upgrade_preserves_old_state_and_enforces_new_campai
             ).fetchall()
             == preview_rows
         )
+
+
+async def test_client_whitelist_upgrade_preserves_old_state_and_accepts_only_invitees(
+    tmp_path: Path,
+) -> None:
+    """Restart from a cached v5 manifest; v6 whitelist campaigns gate creators as published."""
+    from bitcast_x.campaigns import EcosystemMap, SocialAccount
+
+    path = tmp_path / "validator.sqlite3"
+    store = ValidatorStore(path)
+    old = CampaignRecord.model_validate_json(OLD_CAMPAIGN_JSON)
+    store.bind_campaign_protocols((old,))
+    freeze_positive_campaign(store, old)
+    old_row_query = "SELECT * FROM campaign_protocols WHERE campaign_id = 'same'"
+    with sqlite3.connect(path) as connection:
+        old_row = connection.execute(old_row_query).fetchall()
+
+    def whitelisted(campaign_id: str, **fields: object) -> dict[str, object]:
+        payload = json.loads(OLD_CAMPAIGN_JSON)
+        payload["access"]["campaign_id"] = campaign_id
+        return {**payload, **fields}
+
+    # Creator 456 outranks 457; 458 is in no map at all.
+    ecosystem = EcosystemMap(
+        ecosystem_id="eco",
+        name="Eco",
+        eligible_creator_x_ids=("456", "457"),
+        updated_at=NOW,
+        accounts=(
+            SocialAccount(x_id="456", username="first", influence=2.0),
+            SocialAccount(x_id="457", username="second", influence=1.0),
+        ),
+    )
+    digest = _map_digest(ecosystem)
+    reference = {
+        "ecosystem_id": "eco",
+        "run_id": 1,
+        "updated_at": NOW.isoformat(),
+        "digest": digest,
+        "path": f"/api/v2/public/x/ecosystem-maps/{digest}",
+        "size_bytes": 100,
+    }
+    manifest = {
+        "protocol_version": 6,
+        "snapshot_id": "whitelist",
+        "published_at": NOW.isoformat(),
+        "campaigns": [
+            json.loads(OLD_CAMPAIGN_JSON),
+            whitelisted("invited", max_members=None, client_whitelist=["457", "458"]),
+            whitelisted("narrowed", max_members=1, client_whitelist=["456", "457"]),
+        ],
+        "ecosystem_maps": [reference],
+    }
+    cache = tmp_path / "campaign-feed.json"
+    cache.write_text(
+        json.dumps(
+            {
+                "url": RETIRED_V5_CAMPAIGN_FEED_URL,
+                "etag": '"v5"',
+                "manifest": {
+                    **manifest,
+                    "protocol_version": 5,
+                    "campaigns": [json.loads(OLD_CAMPAIGN_JSON)],
+                },
+            }
+        )
+    )
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == CAMPAIGN_FEED_URL:
+            assert "if-none-match" not in request.headers
+            return httpx.Response(200, json=manifest)
+        assert request.url.path == f"/api/v2/public/x/ecosystem-maps/{digest}"
+        return httpx.Response(200, json=ecosystem.model_dump(mode="json"))
+
+    client = CampaignFeedClient(
+        RETIRED_V5_CAMPAIGN_FEED_URL, cache_path=cache, transport=httpx.MockTransport(handler)
+    )
+    try:
+        snapshot = await client.fetch()
+    finally:
+        await client.close()
+    store = ValidatorStore(path)
+    assert store.bind_campaign_protocols(snapshot.campaigns) == snapshot.campaigns
+
+    text = "A useful product with a thoughtful recovery experience."
+    entries = (
+        ("invited", "458", "901"),
+        ("invited", "456", "902"),
+        ("narrowed", "456", "903"),
+        ("narrowed", "457", "904"),
+    )
+    reveals = [
+        DraftReveal(claim_id=f"{index:032x}", draft=text, nonce="02" * 32)
+        for index, _entry in enumerate(entries, start=1)
+    ]
+    claims = tuple(
+        ClaimEvent(
+            claim_id=reveal.claim_id,
+            campaign_id=campaign_id,
+            creator_x_id=creator,
+            created_at=NOW + timedelta(minutes=1),
+            draft_commitment=reveal.commitment(),
+        )
+        for reveal, (campaign_id, creator, _tweet) in zip(reveals, entries, strict=True)
+    )
+    submissions = tuple(
+        SubmissionEvent(
+            submission_id=f"{index:032x}",
+            campaign_id=claim.campaign_id,
+            tweet_id=tweet_id,
+            claim_id=claim.claim_id,
+            miner_hotkey=HOTKEY,
+            creator_x_id=claim.creator_x_id,
+        )
+        for index, (claim, (_campaign, _creator, tweet_id)) in enumerate(
+            zip(claims, entries, strict=True), start=100
+        )
+    )
+    first = CommittedBatch.create(
+        miner_hotkey=HOTKEY, sequence=1, previous_batch_hash=None, events=claims
+    )
+    second = CommittedBatch.create(
+        miner_hotkey=HOTKEY,
+        sequence=2,
+        previous_batch_hash=first.batch_hash,
+        events=submissions,
+        reveals=tuple(reveals),
+    )
+    for block, batch, minute in ((10, first, 1), (11, second, 20)):
+        store.persist_verified(
+            batch,
+            ChainCommitment(
+                hotkey=HOTKEY,
+                block=block,
+                extrinsic_index=0,
+                timestamp=NOW + timedelta(minutes=minute),
+                envelope=CommitmentEnvelope(
+                    sequence=batch.sequence,
+                    event_count=len(batch.events),
+                    batch_hash=bytes.fromhex(batch.batch_hash),
+                ),
+            ),
+        )
+    tweets = {
+        tweet_id: Tweet(
+            tweet_id=tweet_id,
+            author_x_id=creator,
+            author=f"creator{creator}",
+            text=text,
+            created_at=NOW + timedelta(minutes=10),
+        )
+        for _campaign, creator, tweet_id in entries
+    }
+
+    async def fetch_tweet(tweet_id: str) -> TweetFetch:
+        return TweetFetch(tweet=tweets[tweet_id], provider_available=True)
+
+    provider = AsyncMock()
+    provider.fetch_tweet_by_id.side_effect = fetch_tweet
+    qualification = AsyncMock()
+    qualification.eligible.return_value = True
+    results = await CampaignReconciler(store, provider, qualification).reconcile_feed(
+        snapshot, finalized_block=30
+    )
+
+    outcomes = {
+        (item.campaign_id, item.tweet_id): (item.accepted, item.reason)
+        for item in results
+        if item.campaign_id != "same"
+    }
+    not_eligible = AttributionReason.CREATOR_NOT_ELIGIBLE_FOR_CAMPAIGN
+    assert outcomes == {
+        ("invited", "901"): (True, AttributionReason.ACCEPTED),
+        ("invited", "902"): (False, not_eligible),
+        ("narrowed", "903"): (True, AttributionReason.ACCEPTED),
+        ("narrowed", "904"): (False, not_eligible),
+    }
+    with sqlite3.connect(path) as connection:
+        assert connection.execute(old_row_query).fetchall() == old_row

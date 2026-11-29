@@ -73,7 +73,12 @@ def _same_campaign_contract(first: str, second: str) -> bool:
         return False
     # Feeds before max_members existed bound some campaigns without it, so a contract
     # missing it on one side still matches; that placeholder never changed a result.
-    if (first_record.max_members is None) != (second_record.max_members is None):
+    # With a client whitelist a missing cutoff means whitelist-only eligibility, so it counts.
+    if (
+        (first_record.max_members is None) != (second_record.max_members is None)
+        and first_record.client_whitelist is None
+        and second_record.client_whitelist is None
+    ):
         first_record = first_record.model_copy(update={"max_members": None})
         second_record = second_record.model_copy(update={"max_members": None})
     return first_record == second_record
