@@ -158,7 +158,7 @@ def test_v2_performance_then_featured_bonus_fixture_is_exact() -> None:
                 author_username="alice",
                 followers_count=500,
                 views_count=1000,
-                favorite_count=100,
+                favorite_count=50,
             ),
             RewardTweet(
                 "campaign",
@@ -169,7 +169,7 @@ def test_v2_performance_then_featured_bonus_fixture_is_exact() -> None:
                 author_username="bob",
                 followers_count=500,
                 views_count=500,
-                favorite_count=50,
+                favorite_count=25,
                 engagement_usernames=("alice",),
             ),
         ),
@@ -195,6 +195,34 @@ def test_v2_performance_then_featured_bonus_fixture_is_exact() -> None:
     assert first.featured_tweet_bonus is second.featured_tweet_bonus is True
     assert first.score == 2.52
     assert second.score == 1.1812500000000001
+
+
+def test_featured_draw_excludes_tweets_outside_engagement_band() -> None:
+    def tweet(tweet_id: str, views: int, likes: int) -> RewardTweet:
+        return RewardTweet(
+            "campaign", tweet_id, tweet_id, "miner", 1.0, views_count=views, favorite_count=likes
+        )
+
+    campaign = RewardCampaign(
+        campaign_id="campaign",
+        reward_pool_usd=700,
+        max_tweets_per_creator=None,
+        tweets=(
+            tweet("inflated_views", 44_000, 55),
+            tweet("reply_pod", 2_000, 200),
+            tweet("normal", 3_000, 60),
+            tweet("at_floor", 1_000, 5),
+            tweet("at_ceiling", 1_000, 80),
+            tweet("small_high_rate", 300, 30),
+        ),
+    )
+    every_tweet = {item.tweet_id for item in campaign.tweets}
+
+    selection = select_v2_featured_tweet(campaign, every_tweet)
+
+    assert selection is not None
+    assert selection.selection_pool == ("normal", "at_ceiling", "at_floor", "small_high_rate")
+    assert select_v2_featured_tweet(campaign, {"inflated_views", "reply_pod"}) is None
 
 
 def test_identity_featured_bonus_does_not_follow_reused_handle() -> None:

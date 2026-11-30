@@ -6,6 +6,15 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ## [3.1.0] - Unreleased
 
+### Featured tweet engagement band
+
+- The featured tweet is drawn only from assigned tweets whose engagement rate,
+  `(likes + reposts + replies + quotes) / views`, is at least 0.5% and, from 500 views, at most
+  8%. Tweets with views far above their interactions, or with padded likes and replies, no longer
+  win the 5% featured bonus; a campaign with no tweet in the band has no featured tweet. Excluded
+  tweets are logged as `event=featured_tweets_excluded` with their views and rate. Existing pins
+  are unchanged. Upgrade every validator together so they draw from the same pool.
+
 ### Client whitelists
 
 - Read campaign manifest v6, which adds optional `client_whitelist`: numeric X IDs chosen by the

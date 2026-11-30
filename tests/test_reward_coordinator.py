@@ -530,7 +530,7 @@ def test_featured_tweet_does_not_change_after_rewards_freeze(tmp_path: Path) -> 
     coordinator = reward_coordinator(store)
     _weights, settled = coordinator.shadow_weights(
         feed,
-        [scored("campaign", "1", MINER_A)],
+        [scored("campaign", "1", MINER_A, views=1_000, favorites=20)],
         block=35,
         hotkey_to_uid={MINER_A: 1, MINER_B: 2},
         uids=[0, 1, 2],
@@ -538,7 +538,10 @@ def test_featured_tweet_does_not_change_after_rewards_freeze(tmp_path: Path) -> 
 
     _weights, later = coordinator.shadow_weights(
         feed,
-        [scored("campaign", "1", MINER_A), scored("campaign", "2", MINER_B, views=1_000_000)],
+        [
+            scored("campaign", "1", MINER_A, views=1_000, favorites=20),
+            scored("campaign", "2", MINER_B, views=1_000_000, favorites=20_000),
+        ],
         block=36,
         hotkey_to_uid={MINER_A: 1, MINER_B: 2},
         uids=[0, 1, 2],
