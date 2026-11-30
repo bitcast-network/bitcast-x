@@ -63,6 +63,7 @@ class RewardCampaign:
     reward_pool_usd: float
     max_tweets_per_creator: int | None
     tweets: tuple[RewardTweet, ...]
+    featured_engagement_band: bool = False
 
     @property
     def daily_budget_usd(self) -> float:
@@ -242,7 +243,7 @@ class EngagementCounts(Protocol):
     def quote_count(self) -> int: ...
 
 
-def featured_engagement_rate(tweet: EngagementCounts) -> float:
+def _featured_engagement_rate(tweet: EngagementCounts) -> float:
     """Return (likes + reposts + replies + quotes) per view, or 0.0 without views."""
 
     if tweet.views_count <= 0:
@@ -253,22 +254,26 @@ def featured_engagement_rate(tweet: EngagementCounts) -> float:
     return interactions / tweet.views_count
 
 
-def featured_engagement_eligible(tweet: EngagementCounts) -> bool:
+def _featured_engagement_eligible(tweet: EngagementCounts) -> bool:
     """Return whether a tweet's engagement rate lies in the featured band."""
 
-    rate = featured_engagement_rate(tweet)
+    rate = _featured_engagement_rate(tweet)
     if rate < FEATURED_MIN_ENGAGEMENT_RATE:
         return False
     return tweet.views_count < FEATURED_MAX_RATE_MIN_VIEWS or rate <= FEATURED_MAX_ENGAGEMENT_RATE
 
 
-def featured_selection_pool(tweets: Mapping[str, EngagementCounts]) -> tuple[str, ...]:
-    """Return the most-viewed in-band tweet IDs eligible for the featured draw, in rank order."""
+def featured_selection_pool(
+    tweets: Mapping[str, EngagementCounts],
+    *,
+    engagement_band: bool,
+) -> tuple[str, ...]:
+    """Return the most-viewed tweet IDs eligible for the featured draw, in rank order."""
 
     views = {
         tweet_id: tweet.views_count
         for tweet_id, tweet in tweets.items()
-        if featured_engagement_eligible(tweet)
+        if not engagement_band or _featured_engagement_eligible(tweet)
     }
     ranked = sorted(views, key=lambda tweet_id: (-views[tweet_id], tweet_id))
     return tuple(ranked[:FEATURED_TOP_N])
@@ -278,22 +283,26 @@ def select_v2_featured_tweet(
     campaign: RewardCampaign,
     assigned_tweet_ids: set[str],
 ) -> FeaturedTweetCandidate | None:
-    """Select one tweet deterministically from the most-viewed assigned tweets in the band."""
+    """Select one tweet deterministically from the most-viewed eligible assigned tweets."""
 
     assigned = {
         tweet.tweet_id: tweet for tweet in campaign.tweets if tweet.tweet_id in assigned_tweet_ids
     }
-    excluded = [tweet for tweet in assigned.values() if not featured_engagement_eligible(tweet)]
-    if excluded:
-        LOGGER.info(
-            "event=featured_tweets_excluded campaign=%s tweets=%s",
-            campaign.campaign_id,
-            ",".join(
-                f"{tweet.tweet_id}:views={tweet.views_count}:rate={featured_engagement_rate(tweet):.4f}"
-                for tweet in excluded
-            ),
-        )
-    pool = featured_selection_pool(assigned)
+    if campaign.featured_engagement_band:
+        excluded = [
+            tweet for tweet in assigned.values() if not _featured_engagement_eligible(tweet)
+        ]
+        if excluded:
+            LOGGER.info(
+                "event=featured_tweets_excluded campaign=%s tweets=%s",
+                campaign.campaign_id,
+                ",".join(
+                    f"{tweet.tweet_id}:views={tweet.views_count}"
+                    f":rate={_featured_engagement_rate(tweet):.4f}"
+                    for tweet in excluded
+                ),
+            )
+    pool = featured_selection_pool(assigned, engagement_band=campaign.featured_engagement_band)
     if not pool:
         return None
     digest = hashlib.sha256(",".join(sorted(pool)).encode()).digest()

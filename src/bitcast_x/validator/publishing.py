@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 
-from bitcast_x.campaigns import CampaignFeed, CampaignRecord
+from bitcast_x.campaigns import CampaignFeed, CampaignRecord, uses_featured_engagement_band
 from bitcast_x.errors import ProtocolError
 from bitcast_x.protocol import AttributionReason, AttributionResult
 from bitcast_x.publishing import BRIEF_TWEETS_PAYLOAD_TYPE, DataPublisher
@@ -393,6 +393,7 @@ def create_brief_tweets_payload(
             campaign_id,
             rewards,
             scored_by_key,
+            engagement_band=uses_featured_engagement_band(campaign),
             featured_selection=featured_selection,
         ),
         "summary": {
@@ -471,6 +472,7 @@ def _featured_selection(
     rewards: list[TweetReward],
     scored_by_key: dict[tuple[str, str], ScoredAttribution],
     *,
+    engagement_band: bool,
     featured_selection: FeaturedTweetSelection | None = None,
 ) -> dict[str, object] | None:
     featured_id = next((item.featured_tweet_id for item in rewards if item.featured_tweet_id), None)
@@ -491,7 +493,8 @@ def _featured_selection(
                 {
                     item.tweet_id: scored_by_key[(campaign_id, item.tweet_id)].tweet
                     for item in rewards
-                }
+                },
+                engagement_band=engagement_band,
             )
         )
         selected_at = max(
