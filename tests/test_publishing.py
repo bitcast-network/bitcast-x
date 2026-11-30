@@ -732,3 +732,45 @@ def test_unpinned_featured_pool_is_published_in_settlement_rank_order() -> None:
     featured = payload["featured_tweet"]
     assert isinstance(featured, dict)
     assert featured["selection_pool"] == ["2", "3", "1"]
+
+
+def test_unpinned_featured_pool_skips_tweets_outside_engagement_band() -> None:
+    # Five high-view tweets with almost no interaction, and one in-band winner with fewer views.
+    counts = {str(index): (10_000, 10) for index in range(1, 6)} | {"6": (1_000, 20)}
+    scored_by_key: dict[tuple[str, str], ScoredAttribution] = {}
+    rewards: list[TweetReward] = []
+    for tweet_id, (views, likes) in counts.items():
+        scored_by_key[("campaign", tweet_id)] = scored().model_copy(
+            update={
+                "attribution": scored().attribution.model_copy(update={"tweet_id": tweet_id}),
+                "tweet": scored().tweet.model_copy(
+                    update={
+                        "tweet_id": tweet_id,
+                        "views_count": views,
+                        "favorite_count": likes,
+                        "retweet_count": 0,
+                    }
+                ),
+            }
+        )
+        rewards.append(
+            TweetReward(
+                campaign_id="campaign",
+                tweet_id=tweet_id,
+                creator_x_id="1",
+                miner_hotkey=MINER,
+                score=1.0,
+                daily_usd_floor=1.0,
+                featured_tweet_bonus=tweet_id == "6",
+                featured_tweet_id="6",
+            )
+        )
+
+    payload = create_brief_tweets_payload(
+        campaign(), rewards, scored_by_key, {MINER: 7}, timestamp=NOW
+    )
+
+    featured = payload["featured_tweet"]
+    assert isinstance(featured, dict)
+    assert featured["tweet_id"] == "6"
+    assert featured["selection_pool"] == ["6"]
