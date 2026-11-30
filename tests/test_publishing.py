@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import pytest
 
-from bitcast_x.campaigns import FEATURED_ENGAGEMENT_BAND_CUTOVER, CampaignFeed, CampaignRecord
+from bitcast_x.campaigns import CampaignFeed, CampaignRecord
 from bitcast_x.errors import ProtocolError
 from bitcast_x.protocol import (
     AttributionReason,
@@ -734,18 +734,8 @@ def test_unpinned_featured_pool_is_published_in_settlement_rank_order() -> None:
     assert featured["selection_pool"] == ["2", "3", "1"]
 
 
-@pytest.mark.parametrize(
-    ("opens_at", "winner", "expected_pool"),
-    [
-        # A pre-cutover campaign frozen by the views-only draw republishes that exact pool.
-        (datetime(2026, 8, 1, tzinfo=UTC), "1", ["1", "2", "3", "4", "5"]),
-        (FEATURED_ENGAGEMENT_BAND_CUTOVER, "6", ["6"]),
-    ],
-)
-def test_unpinned_featured_pool_follows_campaign_draw_rule(
-    opens_at: datetime, winner: str, expected_pool: list[str]
-) -> None:
-    # Five high-view tweets with almost no interaction, and one in-band tweet with fewer views.
+def test_unpinned_featured_pool_skips_tweets_outside_engagement_band() -> None:
+    # Five high-view tweets with almost no interaction, and one in-band winner with fewer views.
     counts = {str(index): (10_000, 10) for index in range(1, 6)} | {"6": (1_000, 20)}
     scored_by_key: dict[tuple[str, str], ScoredAttribution] = {}
     rewards: list[TweetReward] = []
@@ -771,20 +761,16 @@ def test_unpinned_featured_pool_follows_campaign_draw_rule(
                 miner_hotkey=MINER,
                 score=1.0,
                 daily_usd_floor=1.0,
-                featured_tweet_bonus=tweet_id == winner,
-                featured_tweet_id=winner,
+                featured_tweet_bonus=tweet_id == "6",
+                featured_tweet_id="6",
             )
         )
 
     payload = create_brief_tweets_payload(
-        campaign().model_copy(update={"opens_at": opens_at}),
-        rewards,
-        scored_by_key,
-        {MINER: 7},
-        timestamp=NOW,
+        campaign(), rewards, scored_by_key, {MINER: 7}, timestamp=NOW
     )
 
     featured = payload["featured_tweet"]
     assert isinstance(featured, dict)
-    assert featured["tweet_id"] == winner
-    assert featured["selection_pool"] == expected_pool
+    assert featured["tweet_id"] == "6"
+    assert featured["selection_pool"] == ["6"]

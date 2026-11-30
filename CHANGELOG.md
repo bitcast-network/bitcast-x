@@ -8,14 +8,12 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ### Featured tweet engagement band
 
-- Campaigns opening at or after `2026-12-02T00:00:00Z` draw the featured tweet only from assigned
-  tweets whose engagement rate, `(likes + reposts + replies + quotes) / views`, is at least 0.5%
-  and, from 500 views, at most 8%. Tweets with views far above their interactions, or with padded
-  likes and replies, no longer win the 5% featured bonus; a campaign with no tweet in the band has
-  no featured tweet. Excluded tweets are logged as `event=featured_tweets_excluded` with their
-  views and rate. Like X-ID scoring, the rule follows the campaign's `opens_at`, so earlier
-  campaigns keep the views-only draw and their frozen or pending featured selections republish
-  unchanged. Deploy every validator before the cutover.
+- The featured tweet is drawn only from assigned tweets whose engagement rate,
+  `(likes + reposts + replies + quotes) / views`, is at least 0.5% and, from 500 views, at most
+  8%. Tweets with views far above their interactions, or with padded likes and replies, no longer
+  win the 5% featured bonus; a campaign with no tweet in the band has no featured tweet. Excluded
+  tweets are logged as `event=featured_tweets_excluded` with their views and rate. Existing pins
+  are unchanged. Upgrade every validator together so they draw from the same pool.
 
 ### Client whitelists
 

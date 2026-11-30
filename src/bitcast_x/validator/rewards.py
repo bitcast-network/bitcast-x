@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import numpy as np
 from numpy.typing import NDArray
 
-from bitcast_x.campaigns import CampaignFeed, CampaignRecord, uses_featured_engagement_band
+from bitcast_x.campaigns import CampaignFeed, CampaignRecord
 from bitcast_x.errors import ReconciliationUnavailableError
 from bitcast_x.pricing import PricingSnapshot
 from bitcast_x.protocol import AttributionResult
@@ -57,7 +57,6 @@ def _preview_assignment(
             and item.attribution.miner_hotkey is not None
             and item.meets_brief
         ),
-        featured_engagement_band=uses_featured_engagement_band(campaign),
     )
     assigned = assign_tweets_with_reasons([candidate]).assigned[candidate.campaign_id]
     return candidate, assigned
@@ -255,7 +254,6 @@ class RewardCoordinator:
                         reward_pool_usd=float(campaign.reward_pool_usd),
                         max_tweets_per_creator=campaign.max_tweets_per_creator,
                         tweets=tweets,
-                        featured_engagement_band=uses_featured_engagement_band(campaign),
                     ),
                 )
             )

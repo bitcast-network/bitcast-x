@@ -54,17 +54,6 @@ def uses_x_id_scoring(campaign: "CampaignRecord") -> bool:
     return campaign.opens_at >= X_ID_SCORING_CUTOVER
 
 
-# Campaigns opening from this time draw the featured tweet only from tweets in the engagement
-# band. Earlier campaigns keep the views-only draw, so their frozen or pending featured selections
-# are republished exactly as they were made. Validators must run the band before this time.
-FEATURED_ENGAGEMENT_BAND_CUTOVER = datetime(2026, 12, 2, tzinfo=UTC)
-
-
-def uses_featured_engagement_band(campaign: "CampaignRecord") -> bool:
-    """Select the engagement-band featured draw from the campaign's opening time."""
-    return campaign.opens_at >= FEATURED_ENGAGEMENT_BAND_CUTOVER
-
-
 class SocialAccount(BaseModel):
     """Time-frozen influence entry used by v2-compatible engagement scoring."""
 

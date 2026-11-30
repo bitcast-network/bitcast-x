@@ -7,7 +7,7 @@ from pathlib import Path
 from pydantic import TypeAdapter
 from pytest import approx
 
-from bitcast_x.campaigns import FEATURED_ENGAGEMENT_BAND_CUTOVER, CampaignFeed, CampaignRecord
+from bitcast_x.campaigns import CampaignFeed, CampaignRecord
 from bitcast_x.chain import ChainCommitment
 from bitcast_x.pricing import PricingSnapshot
 from bitcast_x.protocol import (
@@ -530,7 +530,7 @@ def test_featured_tweet_does_not_change_after_rewards_freeze(tmp_path: Path) -> 
     coordinator = reward_coordinator(store)
     _weights, settled = coordinator.shadow_weights(
         feed,
-        [scored("campaign", "1", MINER_A)],
+        [scored("campaign", "1", MINER_A, views=1_000, favorites=20)],
         block=35,
         hotkey_to_uid={MINER_A: 1, MINER_B: 2},
         uids=[0, 1, 2],
@@ -538,7 +538,10 @@ def test_featured_tweet_does_not_change_after_rewards_freeze(tmp_path: Path) -> 
 
     _weights, later = coordinator.shadow_weights(
         feed,
-        [scored("campaign", "1", MINER_A), scored("campaign", "2", MINER_B, views=1_000_000)],
+        [
+            scored("campaign", "1", MINER_A, views=1_000, favorites=20),
+            scored("campaign", "2", MINER_B, views=1_000_000, favorites=20_000),
+        ],
         block=36,
         hotkey_to_uid={MINER_A: 1, MINER_B: 2},
         uids=[0, 1, 2],
@@ -548,33 +551,3 @@ def test_featured_tweet_does_not_change_after_rewards_freeze(tmp_path: Path) -> 
     assert {item.featured_tweet_id for item in settled} == {"1"}
     assert store.featured_tweet_selection("campaign") is None
     assert later == settled
-
-
-def test_settlement_applies_engagement_band_from_campaign_opening(tmp_path: Path) -> None:
-    tweets = [
-        scored("campaign", "1", MINER_A, views=100_000, favorites=10),
-        scored("campaign", "4", MINER_B, views=1_000, favorites=20),
-    ]
-
-    def settled_featured(campaign: CampaignRecord, path: Path) -> set[str | None]:
-        coordinator = reward_coordinator(ValidatorStore(path))
-        _weights, settled = coordinator.shadow_weights(
-            campaign_feed(campaign),
-            tweets,
-            block=35,
-            hotkey_to_uid={MINER_A: 1, MINER_B: 2},
-            uids=[0, 1, 2],
-        )
-        return {item.featured_tweet_id for item in settled}
-
-    before = record("campaign")
-    after = before.model_copy(
-        update={
-            "opens_at": FEATURED_ENGAGEMENT_BAND_CUTOVER,
-            "closes_at": FEATURED_ENGAGEMENT_BAND_CUTOVER + timedelta(days=1),
-        }
-    )
-
-    # The views-only draw over ("1", "4") picks "1"; the band leaves only "4".
-    assert settled_featured(before, tmp_path / "before.sqlite3") == {"1"}
-    assert settled_featured(after, tmp_path / "after.sqlite3") == {"4"}

@@ -158,7 +158,7 @@ def test_v2_performance_then_featured_bonus_fixture_is_exact() -> None:
                 author_username="alice",
                 followers_count=500,
                 views_count=1000,
-                favorite_count=100,
+                favorite_count=50,
             ),
             RewardTweet(
                 "campaign",
@@ -169,7 +169,7 @@ def test_v2_performance_then_featured_bonus_fixture_is_exact() -> None:
                 author_username="bob",
                 followers_count=500,
                 views_count=500,
-                favorite_count=50,
+                favorite_count=25,
                 engagement_usernames=("alice",),
             ),
         ),
@@ -215,7 +215,6 @@ def test_featured_draw_excludes_tweets_outside_engagement_band() -> None:
             tweet("at_ceiling", 1_000, 80),
             tweet("small_high_rate", 300, 30),
         ),
-        featured_engagement_band=True,
     )
     every_tweet = {item.tweet_id for item in campaign.tweets}
 
