@@ -1,9 +1,10 @@
 """Finalized seven-day campaign floors and floor-first emission weights."""
 
 import hashlib
+import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import cast
+from typing import Protocol, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -16,8 +17,16 @@ EMISSIONS_PERIOD_DAYS = 7
 PERFORMANCE_BONUS_PER_METRIC = 0.05
 FEATURED_MULTIPLIER = 1.05
 FEATURED_TOP_N = 5
+# A featured tweet's (likes + reposts + replies + quotes) / views must lie in this band. Below it,
+# views far outrun interaction; above it, from FEATURED_MAX_RATE_MIN_VIEWS views, replies or likes
+# are padded. Small tweets are exempt from the ceiling because their rate is noise.
+FEATURED_MIN_ENGAGEMENT_RATE = 0.005
+FEATURED_MAX_ENGAGEMENT_RATE = 0.08
+FEATURED_MAX_RATE_MIN_VIEWS = 500
 # Share of its USD floors each miner is paid before the remainder goes to the top miner.
 MINER_FLOOR_SHARE = 0.95
+
+LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -218,10 +227,50 @@ def calculate_tweet_floors(
     return output
 
 
-def featured_selection_pool(views_by_tweet: Mapping[str, int]) -> tuple[str, ...]:
-    """Return the most-viewed tweet IDs eligible for the featured draw, in rank order."""
+class EngagementCounts(Protocol):
+    """Public counters shared by provider tweets and reward tweets."""
 
-    ranked = sorted(views_by_tweet, key=lambda tweet_id: (-views_by_tweet[tweet_id], tweet_id))
+    @property
+    def views_count(self) -> int: ...
+    @property
+    def favorite_count(self) -> int: ...
+    @property
+    def retweet_count(self) -> int: ...
+    @property
+    def reply_count(self) -> int: ...
+    @property
+    def quote_count(self) -> int: ...
+
+
+def _featured_engagement_rate(tweet: EngagementCounts) -> float:
+    """Return (likes + reposts + replies + quotes) per view, or 0.0 without views."""
+
+    if tweet.views_count <= 0:
+        return 0.0
+    interactions = (
+        tweet.favorite_count + tweet.retweet_count + tweet.reply_count + tweet.quote_count
+    )
+    return interactions / tweet.views_count
+
+
+def _featured_engagement_eligible(tweet: EngagementCounts) -> bool:
+    """Return whether a tweet's engagement rate lies in the featured band."""
+
+    rate = _featured_engagement_rate(tweet)
+    if rate < FEATURED_MIN_ENGAGEMENT_RATE:
+        return False
+    return tweet.views_count < FEATURED_MAX_RATE_MIN_VIEWS or rate <= FEATURED_MAX_ENGAGEMENT_RATE
+
+
+def featured_selection_pool(tweets: Mapping[str, EngagementCounts]) -> tuple[str, ...]:
+    """Return the most-viewed in-band tweet IDs eligible for the featured draw, in rank order."""
+
+    views = {
+        tweet_id: tweet.views_count
+        for tweet_id, tweet in tweets.items()
+        if _featured_engagement_eligible(tweet)
+    }
+    ranked = sorted(views, key=lambda tweet_id: (-views[tweet_id], tweet_id))
     return tuple(ranked[:FEATURED_TOP_N])
 
 
@@ -229,15 +278,23 @@ def select_v2_featured_tweet(
     campaign: RewardCampaign,
     assigned_tweet_ids: set[str],
 ) -> FeaturedTweetCandidate | None:
-    """Select one tweet deterministically from the most-viewed assigned tweets."""
+    """Select one tweet deterministically from the most-viewed assigned tweets in the band."""
 
-    pool = featured_selection_pool(
-        {
-            tweet.tweet_id: tweet.views_count
-            for tweet in campaign.tweets
-            if tweet.tweet_id in assigned_tweet_ids
-        }
-    )
+    assigned = {
+        tweet.tweet_id: tweet for tweet in campaign.tweets if tweet.tweet_id in assigned_tweet_ids
+    }
+    excluded = [tweet for tweet in assigned.values() if not _featured_engagement_eligible(tweet)]
+    if excluded:
+        LOGGER.info(
+            "event=featured_tweets_excluded campaign=%s tweets=%s",
+            campaign.campaign_id,
+            ",".join(
+                f"{tweet.tweet_id}:views={tweet.views_count}"
+                f":rate={_featured_engagement_rate(tweet):.4f}"
+                for tweet in excluded
+            ),
+        )
+    pool = featured_selection_pool(assigned)
     if not pool:
         return None
     digest = hashlib.sha256(",".join(sorted(pool)).encode()).digest()

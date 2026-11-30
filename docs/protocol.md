@@ -368,9 +368,11 @@ Reward construction then:
 3. applies four relative performance bonuses—views, views per follower, total engagements, and
    engagements per view—each adding at most 5% to score;
 4. at the first healthy preview on or after one day before the campaign's UTC `closes_at`,
-   deterministically selects one of the five most-viewed campaign-local assigned tweets and pins
-   that featured identity; final rewards apply a 1.05 score multiplier to its author and engaging
-   accounts when it still qualifies;
+   deterministically selects one of the five most-viewed campaign-local assigned tweets whose
+   engagement rate, `(likes + reposts + replies + quotes) / views`, is at least 0.5% and, from
+   500 views, at most 8%, and pins that featured identity; a campaign with no such tweet has no
+   featured tweet. Final rewards apply a 1.05 score multiplier to the featured tweet's author and
+   engaging accounts when it still qualifies;
 5. divides the daily budget in proportion to `max(score, 0) ** 0.65` and freezes the per-tweet
    daily USD floors;
 6. builds the mechanism-1 weight vector floor-first, as described below.

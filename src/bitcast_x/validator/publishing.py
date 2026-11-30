@@ -489,7 +489,7 @@ def _featured_selection(
         selection_pool = list(
             featured_selection_pool(
                 {
-                    item.tweet_id: scored_by_key[(campaign_id, item.tweet_id)].tweet.views_count
+                    item.tweet_id: scored_by_key[(campaign_id, item.tweet_id)].tweet
                     for item in rewards
                 }
             )
