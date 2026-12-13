@@ -152,7 +152,7 @@ def test_exclusive_and_open_campaigns_use_identical_floor_and_multiplier(tmp_pat
     assert [item.daily_usd_floor for item in floors] == [100.0, 100.0]
 
 
-def test_priced_weights_pay_floor_share_then_route_designated_remainder(tmp_path: Path) -> None:
+def test_priced_weights_pay_floor_multiple_then_route_designated_surplus(tmp_path: Path) -> None:
     store = ValidatorStore(tmp_path / "validator.sqlite3")
     start = 9_300_000
     designation = CommittedBatch.create(
@@ -198,11 +198,12 @@ def test_priced_weights_pay_floor_share_then_route_designated_remainder(tmp_path
     assert [item.daily_usd_floor for item in floors] == [100.0, 100.0]
     allocation = coordinator.last_allocation
     assert allocation is not None
-    assert allocation.floor_weights.tolist() == approx([0.0, 0.095, 0.095])
-    # Tied floors give the 0.81 remainder to UID 1 (miner A), which gives it to miner B.
-    assert allocation.donated_weights.tolist() == approx([0.0, 0.81, 0.0])
-    assert weights == approx({0: 0.0, 1: 0.095, 2: 0.905})
-    assert weights[1] * 1000.0 == approx(95.0)
+    assert allocation.floor_weights.tolist() == approx([0.0, 0.1, 0.1])
+    # Tied floors give the 0.77 remainder to UID 1 (miner A), which gives it and its own $15
+    # bonus to miner B.
+    assert allocation.donated_weights.tolist() == approx([0.0, 0.785, 0.0])
+    assert weights == approx({0: 0.0, 1: 0.1, 2: 0.9})
+    assert weights[1] * 1000.0 == approx(100.0)
 
 
 def test_outside_emission_window_burns_without_provisional_payment(tmp_path: Path) -> None:

@@ -84,11 +84,13 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
   `BITCAST_X_WEIGHT_SCORE_BLEND`, `rewards.aggregate_productive_weights` and
   `RewardCoordinator(score_blend=...)` are removed; use `allocate_floor_first_weights`. Each cycle's
   split is stored in a rollback-safe `weight_allocations` table.
-- The surplus is no longer split by score share. Each miner is paid 95% of its daily USD floors, and
-  the miner with the largest floors (the lowest UID on a tie) receives everything left; only that
-  miner's surplus beneficiary designation moves weight. A shortfall now starts once the emission
-  value is at or below 95% of total floors, and pays floors pro rata as before. `funding_ratio` is
-  measured against the paid 95% of floors.
+- The surplus is no longer split by score share. Each miner is paid 115% of its daily USD floors,
+  and the miner with the largest floors (the lowest UID on a tie) receives everything left. A
+  shortfall now starts once the emission value is at or below 115% of total floors, and pays floors
+  pro rata as before. `funding_ratio` is measured against the paid 115% of floors. A miner's surplus
+  is everything it is paid beyond 100% of its floors: its 15% bonus, plus the remainder for the top
+  miner. `floor_weights` in `weight_allocations` record 100% of floors. Upgrade every validator
+  together so they set the same weights.
 - Miner schema 4 rebuilds the miner event table to admit surplus-beneficiary events. It is
   forward-only: the first start logs `upgraded miner state schema 3 -> 4`, and 3.0.0 cannot open the
   database afterwards, so back up the miner before upgrading.
@@ -187,8 +189,8 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 - The pricing snapshot reads the miner share from the subnet's `SubnetEmissionWeights` at the
   weight block instead of assuming 41%. Since SN93's owner pays gamma shares to other subnets the
-  miner slot is 40.70%, so the old constant overstated the emission value by 0.74% and paid every
-  miner 94.3% of its floors instead of 95%, giving the difference to the top miner. Weights change
+  miner slot is 40.70%, so the old constant overstated the emission value by 0.74% and underpaid
+  every miner's floors by that much, giving the difference to the top miner. Weights change
   by that much once validators upgrade; an unreadable split fails the snapshot closed, as other
   unusable emission inputs do.
 - Automatic updates no longer swap in a release whose validator refuses to start. The candidate
