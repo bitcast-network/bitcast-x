@@ -369,7 +369,7 @@ def test_floor_first_weights(
     assert not allocation.donated_weights.any()
 
 
-def test_every_miner_is_paid_its_floor_share_in_usd() -> None:
+def test_every_miner_is_paid_its_floor_multiple_in_usd() -> None:
     allocation = allocate_floor_first_weights(
         FLOOR_VS_SCORE, MINERS, [0, 1, 2], emission_value_usd=1000.0
     )

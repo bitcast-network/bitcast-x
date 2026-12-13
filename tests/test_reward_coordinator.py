@@ -152,7 +152,7 @@ def test_exclusive_and_open_campaigns_use_identical_floor_and_multiplier(tmp_pat
     assert [item.daily_usd_floor for item in floors] == [100.0, 100.0]
 
 
-def test_priced_weights_pay_floor_share_then_route_designated_remainder(tmp_path: Path) -> None:
+def test_priced_weights_pay_floor_multiple_then_route_designated_surplus(tmp_path: Path) -> None:
     store = ValidatorStore(tmp_path / "validator.sqlite3")
     start = 9_300_000
     designation = CommittedBatch.create(
