@@ -6,6 +6,14 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ## [3.1.0] - Unreleased
 
+### Open-campaign submission results
+
+- Return every open-campaign submission's identity with its rejection or pending result, so
+  miner applications can display failures and creators can submit a corrected tweet. Invalid
+  candidates retain their own reason; superseded candidates and match losers report
+  `duplicate_tweet`. Only the winner receives the tweet's reward status. Accepted attribution,
+  scoring and reward amounts are unchanged.
+
 ### Featured tweet engagement band
 
 - The featured tweet is drawn only from assigned tweets whose engagement rate,

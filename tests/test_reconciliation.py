@@ -448,6 +448,213 @@ async def test_open_campaign_attributes_independently_fetched_ordinary_edit(tmp_
     assert qualification.calls == [10, 20]
 
 
+async def test_open_missing_campaign_tag_preserves_submission_identity(tmp_path: Path) -> None:
+    store = ValidatorStore(tmp_path / "validator.sqlite3")
+    claim_id = "0236dab984a5c81dc99d7990d4da1ff8"
+    submission_id = "ab3fe2d9f076d63176e5e67ad4540b48"
+    tweet_id = "2131757981809201486"
+    for block, batch, timestamp in miner_claim_history(
+        hotkey=MINER,
+        claim_id=claim_id,
+        draft="My SayGM campaign draft",
+        nonce="02" * 32,
+        claim_block=10,
+        submissions=((11, submission_id),),
+        tweet_id=tweet_id,
+    ):
+        persist_batch(store, batch, block=block, timestamp=timestamp)
+    record = campaign().model_copy(update={"tag": "SayGM", "required_terms": ()})
+    reconciler = CampaignReconciler(
+        store,
+        FakeX({tweet_id: TweetFetch(tweet=tweet(tweet_id), provider_available=True)}),
+        FakeQualification(),
+    )
+
+    results = await reconciler.reconcile_feed(feed(record), finalized_block=20)
+
+    assert results == [
+        AttributionResult(
+            tweet_id=tweet_id,
+            campaign_id="campaign",
+            accepted=False,
+            reason=AttributionReason.CAMPAIGN_TAG_MISSING,
+            miner_hotkey=MINER,
+            submission_id=submission_id,
+            claim_id=claim_id,
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failure", "close"),
+    [
+        (AttributionReason.CAMPAIGN_TAG_MISSING, 20),
+        (AttributionReason.REQUIRED_LINK_MISSING, 20),
+        (AttributionReason.TWEET_NOT_FOUND, 20),
+        (AttributionReason.EVIDENCE_UNAVAILABLE, 20),
+        (AttributionReason.LATE_SUBMISSION, 10),
+    ],
+)
+async def test_open_campaign_failures_cover_each_submission_and_round_trip(
+    tmp_path: Path, failure: AttributionReason, close: int
+) -> None:
+    path = tmp_path / "validator.sqlite3"
+    store = ValidatorStore(path)
+    for hotkey, claim_id, submission_id in (
+        (MINER, "01" * 16, "03" * 16),
+        (OTHER_MINER, "02" * 16, "04" * 16),
+    ):
+        for block, batch, timestamp in miner_claim_history(
+            hotkey=hotkey,
+            claim_id=claim_id,
+            draft=tweet().text,
+            nonce="02" * 32,
+            claim_block=10,
+            submissions=((11, submission_id), (21, "05" * 16)),
+        ):
+            persist_batch(store, batch, block=block, timestamp=timestamp)
+    record = campaign(scoring_close_block=close)
+    if failure is AttributionReason.CAMPAIGN_TAG_MISSING:
+        record = record.model_copy(update={"tag": "#Missing"})
+    elif failure is AttributionReason.REQUIRED_LINK_MISSING:
+        record = record.model_copy(update={"required_link": "example.org"})
+    evidence = TweetFetch(
+        tweet=(
+            None
+            if failure
+            in (AttributionReason.TWEET_NOT_FOUND, AttributionReason.EVIDENCE_UNAVAILABLE)
+            else tweet()
+        ),
+        provider_available=failure is not AttributionReason.EVIDENCE_UNAVAILABLE,
+    )
+    reconciler = CampaignReconciler(
+        store,
+        FakeX({} if failure is AttributionReason.LATE_SUBMISSION else {"999": evidence}),
+        FakeQualification(),
+    )
+    snapshot = feed(record)
+
+    results = await reconciler.reconcile_feed(
+        snapshot, finalized_block=record.settlement_block + EVIDENCE_GRACE_BLOCKS
+    )
+
+    assert {
+        (r.miner_hotkey, r.submission_id, r.claim_id, r.reason, r.pending) for r in results
+    } == {
+        (hotkey, submission_id, claim_id, reason, reason is AttributionReason.EVIDENCE_UNAVAILABLE)
+        for hotkey, claim_id, submission_id in (
+            (MINER, "01" * 16, "03" * 16),
+            (OTHER_MINER, "02" * 16, "04" * 16),
+            (MINER, "01" * 16, "05" * 16),
+            (OTHER_MINER, "02" * 16, "05" * 16),
+        )
+        for reason in (
+            AttributionReason.LATE_SUBMISSION if submission_id == "05" * 16 else failure,
+        )
+    }
+    assert len(results) == 4
+    assert (
+        ValidatorStore(path).reconciliation(
+            snapshot.snapshot_id, "campaign", record.model_dump_json()
+        )
+        == results
+    )
+
+
+@pytest.mark.parametrize("pending", [False, True])
+async def test_open_invalid_candidates_keep_their_own_reason(tmp_path: Path, pending: bool) -> None:
+    store = open_history(tmp_path / "validator.sqlite3")
+    for block, batch, timestamp in miner_claim_history(
+        hotkey=OTHER_MINER,
+        claim_id="04" * 16,
+        draft=tweet().text,
+        nonce="04" * 32,
+        claim_block=12,
+        submissions=((13, "05" * 16),),
+    ):
+        persist_batch(
+            store,
+            batch,
+            block=block,
+            timestamp=NOW + timedelta(minutes=11) if block == 12 else timestamp,
+        )
+    reconciler = CampaignReconciler(
+        store,
+        FakeX({"999": TweetFetch(tweet=tweet(), provider_available=True)}),
+        QualificationAtBlocks({10} if pending else set()),
+    )
+    record = campaign()
+
+    results = await reconciler.reconcile_campaign(record, feed(record), through_block=15)
+
+    assert results == [
+        AttributionResult(
+            tweet_id="999",
+            campaign_id="campaign",
+            accepted=False,
+            reason=AttributionReason.MINER_NOT_QUALIFIED,
+            pending=pending,
+            miner_hotkey=MINER,
+            submission_id="03" * 16,
+            claim_id="01" * 16,
+        ),
+        AttributionResult(
+            tweet_id="999",
+            campaign_id="campaign",
+            accepted=False,
+            reason=AttributionReason.CLAIM_AFTER_PUBLICATION,
+            miner_hotkey=OTHER_MINER,
+            submission_id="05" * 16,
+            claim_id="04" * 16,
+        ),
+    ]
+
+
+@pytest.mark.parametrize("matching", [False, True])
+async def test_open_matcher_abstention_keeps_each_competing_identity(
+    tmp_path: Path, matching: bool
+) -> None:
+    store = ValidatorStore(tmp_path / "validator.sqlite3")
+    for hotkey, claim_id, submission_id in (
+        (MINER, "01" * 16, "03" * 16),
+        (OTHER_MINER, "02" * 16, "04" * 16),
+    ):
+        for block, batch, timestamp in miner_claim_history(
+            hotkey=hotkey,
+            claim_id=claim_id,
+            draft=(
+                tweet().text
+                if matching
+                else "Unrelated material about gardening"
+                if hotkey == MINER
+                else "zzzz"
+            ),
+            nonce="02" * 32,
+            claim_block=10,
+            submissions=((11, submission_id),),
+        ):
+            persist_batch(store, batch, block=block, timestamp=timestamp)
+    reconciler = CampaignReconciler(
+        store,
+        FakeX({"999": TweetFetch(tweet=tweet(), provider_available=True)}),
+        FakeQualification(),
+    )
+
+    results = await reconciler.reconcile_campaign(campaign(), feed(campaign()))
+
+    assert {(r.miner_hotkey, r.submission_id, r.claim_id) for r in results} == {
+        (MINER, "03" * 16, "01" * 16),
+        (OTHER_MINER, "04" * 16, "02" * 16),
+    }
+    assert all(not r.accepted and not r.pending for r in results)
+    assert {r.reason for r in results} == {
+        AttributionReason.AMBIGUOUS_MATCH if matching else AttributionReason.SCORE_BELOW_FLOOR
+    }
+    assert results[0].winner_score == results[1].winner_score
+    assert results[0].runner_up_score == results[1].runner_up_score
+    assert results[0].winner_score is not None
+
+
 async def test_submission_cannot_reuse_a_claim_from_before_history_resume(
     tmp_path: Path,
 ) -> None:
@@ -880,12 +1087,20 @@ async def test_claim_ids_are_namespaced_by_miner_across_order_and_retry(
         FakeQualification(),
     )
 
-    result = (await reconciler.reconcile_campaign(campaign(), feed(campaign())))[0]
+    results = await reconciler.reconcile_campaign(campaign(), feed(campaign()))
+    result = next(item for item in results if item.accepted)
 
     assert result.accepted is True
     assert result.miner_hotkey == MINER
     assert result.claim_id == claim_id
     assert result.submission_id == "05" * 16
+    assert {
+        (r.submission_id, r.miner_hotkey, r.claim_id, r.reason) for r in results if not r.accepted
+    } == {
+        ("03" * 16, MINER, claim_id, AttributionReason.DUPLICATE_TWEET),
+        ("04" * 16, OTHER_MINER, claim_id, AttributionReason.DUPLICATE_TWEET),
+    }
+    assert sum(r.accepted for r in results) == 1
 
 
 async def test_consuming_claim_id_for_one_miner_does_not_consume_another_miners_claim(
@@ -1003,12 +1218,10 @@ async def test_sixth_claim_evicts_the_oldest_from_the_active_set(
     # Whether an evicted claim becomes active again once a newer claim is consumed is an
     # open protocol decision, so it is deliberately not pinned here.
     assert result.accepted is accepted
-    if accepted:
-        assert result.claim_id == referenced.claim_id
-        assert result.submission_id == "aa" * 16
-    else:
+    assert result.claim_id == referenced.claim_id
+    assert result.submission_id == "aa" * 16
+    if not accepted:
         assert result.reason is AttributionReason.CLAIM_NOT_ACTIVE
-        assert result.claim_id is None
 
 
 @pytest.mark.parametrize("same_batch", [False, True], ids=["separate-batches", "one-batch"])

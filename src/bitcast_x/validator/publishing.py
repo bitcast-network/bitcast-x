@@ -428,7 +428,7 @@ def _attribution_decision(
         reward_status = "pending"
         reward_reason = None
         daily_usd_floor = None
-    elif reward_decision is not None:
+    elif attribution.accepted and reward_decision is not None:
         reward_status = "rewarded" if reward_decision.accepted else "not_rewarded"
         reward_reason = reward_decision.reason.value
         daily_usd_floor = reward_decision.daily_usd_floor

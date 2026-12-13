@@ -319,6 +319,67 @@ def test_brief_tweets_payload_preserves_v2_shape_and_v3_miner_target() -> None:
     ]
 
 
+def test_match_loser_never_inherits_winners_rewards_or_duplicates_tweet() -> None:
+    item = scored()
+    reward = TweetReward(
+        campaign_id="campaign",
+        tweet_id="123",
+        creator_x_id="456",
+        miner_hotkey=MINER,
+        score=23.05,
+        daily_usd_floor=100.0,
+    )
+    reward_decision = RewardDecision(
+        campaign_id="campaign",
+        tweet_id="123",
+        miner_hotkey=MINER,
+        accepted=True,
+        reason=AttributionReason.ACCEPTED,
+        daily_usd_floor=100.0,
+    )
+    rejected = AttributionResult(
+        tweet_id="123",
+        campaign_id="campaign",
+        accepted=False,
+        reason=AttributionReason.DUPLICATE_TWEET,
+        miner_hotkey=MINER,
+        submission_id="02" * 16,
+        claim_id="03" * 16,
+    )
+    baseline = create_brief_tweets_payload(
+        campaign(),
+        [reward],
+        {("campaign", "123"): item},
+        {MINER: 7},
+        reward_decisions=[reward_decision],
+        timestamp=NOW,
+    )
+    payload = create_brief_tweets_payload(
+        campaign(),
+        [reward],
+        {("campaign", "123"): item},
+        {MINER: 7},
+        attributions=[item.attribution, rejected],
+        reward_decisions=[reward_decision],
+        timestamp=NOW,
+    )
+
+    assert payload["tweets"] == baseline["tweets"]
+    assert payload["featured_tweet"] == baseline["featured_tweet"]
+    assert payload["summary"] == {
+        **baseline["summary"],
+        "attribution_rejected": 1,
+    }
+    winner, loser = payload["attribution_decisions"]
+    assert winner == baseline["attribution_decisions"][0]
+    assert loser["submission_id"] == rejected.submission_id
+    assert loser["claim_id"] == rejected.claim_id
+    assert loser["status"] == "rejected"
+    assert loser["reward_status"] == "not_rewarded"
+    assert loser["reward_reason"] == "duplicate_tweet"
+    assert loser["daily_usd_floor"] == 0.0
+
+
 def test_payload_publishes_protocol_rejections_without_fabricating_tweet_rows() -> None:
     accepted = scored()
     rejected = AttributionResult(
