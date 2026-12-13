@@ -391,12 +391,12 @@ def _performance_metrics(tweet: RewardTweet) -> dict[str, float]:
 class WeightAllocation:
     """Mechanism-1 weights by UID position, with their audit breakdown.
 
-    ``floor_weights`` pay each miner ``MINER_FLOOR_MULTIPLIER`` times its floors
-    and ``surplus_weights`` hold the remainder, which belongs to the top miner
-    or its beneficiary: ``donated_weights`` is the surplus weight the top miner
-    gave away. ``funding_ratio`` is the share of the paid floors the emission
-    covers. It and ``emission_value_usd`` are None when no pricing snapshot was
-    available.
+    ``weights`` is ``floor_weights + surplus_weights``. ``floor_weights`` pay
+    each miner up to 100% of its floors; a miner's surplus is everything it is
+    paid beyond that, and ``surplus_weights`` already include donations:
+    ``donated_weights`` is the surplus weight each UID gave to its beneficiary.
+    ``funding_ratio`` is the share of the paid floors the emission covers. It
+    and ``emission_value_usd`` are None when no pricing snapshot was available.
     """
 
     weights: NDArray[np.float64]
@@ -418,12 +418,15 @@ def allocate_floor_first_weights(
 ) -> WeightAllocation:
     """Pay every miner ``MINER_FLOOR_MULTIPLIER`` times its USD floors, the top miner the rest.
 
-    A miner's floor weight is its paid floors divided by the emission value.
-    The surplus left after the paid floors goes to the miner with the largest
-    floors, the lowest UID winning a tie, or to its registered surplus
-    beneficiary. When the emission value does not exceed the paid floors (a
-    shortfall), or there is no emission value, all weight is split in floor
-    proportions and there is no surplus.
+    The remainder left after the paid floors goes to the miner with the largest
+    floors, the lowest UID winning a tie. When the emission value does not
+    exceed the paid floors (a shortfall), or there is no emission value, all
+    weight is split in floor proportions instead.
+
+    A miner's surplus is everything it is paid beyond 100% of its floors. A
+    miner with a registered surplus beneficiary gives its surplus to that
+    hotkey. Donations move only the donor's own surplus, computed before any
+    donation, so chains and cycles never pass weight on twice.
     """
 
     if emission_value_usd is not None and emission_value_usd <= 0:
@@ -458,47 +461,49 @@ def allocate_floor_first_weights(
             emission_value_usd=emission_value_usd,
             funding_ratio=None,
         )
-    total_paid_floors = total_floors * MINER_FLOOR_MULTIPLIER
-    if emission_value_usd is None or emission_value_usd <= total_paid_floors:
-        floor_shares = cast(NDArray[np.float64], floors / total_floors)
+    floor_shares = cast(NDArray[np.float64], floors / total_floors)
+    if emission_value_usd is None:
+        # Without a price no miner's pay can be measured against its floors.
         return WeightAllocation(
             weights=floor_shares,
             floor_weights=floor_shares,
             surplus_weights=zeros,
             donated_weights=zeros,
             total_floors_usd=total_floors,
-            emission_value_usd=emission_value_usd,
-            funding_ratio=(
-                emission_value_usd / total_paid_floors if emission_value_usd is not None else None
-            ),
+            emission_value_usd=None,
+            funding_ratio=None,
         )
-    floor_weights = cast(NDArray[np.float64], floors * MINER_FLOOR_MULTIPLIER / emission_value_usd)
-    # Every miner's floors are scaled by the same multiplier, so the largest floors earn the most.
-    top_miner = min(np.flatnonzero(floors == floors.max()), key=lambda index: uids[index])
-    beneficiary = next(
-        (
-            index_of(beneficiary_hotkey)
-            for donor_hotkey, beneficiary_hotkey in (surplus_beneficiaries or {}).items()
-            if index_of(donor_hotkey) == top_miner
-        ),
-        None,
-    )
-    # An unregistered beneficiary or a self-designation leaves the surplus with the top miner.
-    recipient = top_miner if beneficiary is None else beneficiary
-    surplus = 1.0 - total_paid_floors / emission_value_usd
-    surplus_weights = zeros.copy()
-    surplus_weights[recipient] = surplus
-    donated_weights = zeros.copy()
-    if recipient != top_miner:
-        donated_weights[top_miner] = surplus
+    total_paid_floors = total_floors * MINER_FLOOR_MULTIPLIER
+    if emission_value_usd <= total_paid_floors:
+        weights = floor_shares
+        funding_ratio = emission_value_usd / total_paid_floors
+    else:
+        weights = cast(NDArray[np.float64], floors * MINER_FLOOR_MULTIPLIER / emission_value_usd)
+        # One multiplier scales every miner's floors, so the largest floors earn the most.
+        top_miner = min(np.flatnonzero(floors == floors.max()), key=lambda index: uids[index])
+        weights[top_miner] += 1.0 - total_paid_floors / emission_value_usd
+        funding_ratio = 1.0
+    floor_weights = np.minimum(weights, floors / emission_value_usd)
+    surplus = weights - floor_weights
+    donated = zeros.copy()
+    received = zeros.copy()
+    for donor_hotkey, beneficiary_hotkey in sorted((surplus_beneficiaries or {}).items()):
+        donor = index_of(donor_hotkey)
+        beneficiary = index_of(beneficiary_hotkey)
+        # An unregistered beneficiary or a self-designation leaves the surplus with its donor.
+        if donor is None or beneficiary is None or donor == beneficiary:
+            continue
+        donated[donor] += surplus[donor]
+        received[beneficiary] += surplus[donor]
+    surplus_weights = surplus - donated + received
     return WeightAllocation(
         weights=floor_weights + surplus_weights,
         floor_weights=floor_weights,
         surplus_weights=surplus_weights,
-        donated_weights=donated_weights,
+        donated_weights=donated,
         total_floors_usd=total_floors,
         emission_value_usd=emission_value_usd,
-        funding_ratio=1.0,
+        funding_ratio=funding_ratio,
     )
 
 

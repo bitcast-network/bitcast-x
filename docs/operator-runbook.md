@@ -75,9 +75,9 @@ inputs, emission value, total floors, funding ratio, and per-UID floor, surplus 
 is stored in the `weight_allocations` table and logged as `floor-first weights`. A funding ratio
 below 1 means the paid floors exceed the emission value and floors are being paid pro rata.
 
-Miners set `BITCAST_X_MINER_SURPLUS_BENEFICIARY` to give their surplus weight to another
-registered hotkey; only the top miner has surplus. The designation is committed with the miner's
-next batch.
+Miners set `BITCAST_X_MINER_SURPLUS_BENEFICIARY` to give their surplus weight, everything they are
+paid beyond 100% of their floors, to another registered hotkey. The designation is committed with
+the miner's next batch.
 
 ## Runtime contract
 

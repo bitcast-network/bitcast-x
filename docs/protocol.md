@@ -397,16 +397,19 @@ F = sum of miner floors (USD per day)
 P = 1.15 x F                                               # paid floors
 funding ratio = min(1, V / P)
 
-floor weight_i   = 1.15 x floor_i / V            when V > P
-surplus weight_w = 1 - P / V                     when V > P, for the top miner w only
-weight_i         = floor weight_i + surplus weight_i
+weight_i       = 1.15 x floor_i / V        when V > P, plus 1 - P / V for the top miner
+weight_i       = floor_i / F               when V <= P (a shortfall)
+floor weight_i = min(weight_i, floor_i / V)                # up to 100% of floor_i
+surplus_i      = weight_i - floor weight_i                 # everything beyond 100% of floor_i
 ```
 
 The **top miner** is the one with the largest floors; the lowest UID wins a tie. Because every
 miner's floors are scaled by the same 115%, it is also the miner that earns the most from its
-floors, and it alone receives the **surplus**: the emission value left after the paid floors. Every
-other miner receives 115% of its floors. When `V <= P` (a **shortfall**) every miner receives
-`floor_i / F`: floors are paid pro rata and there is no surplus.
+floors, and it alone receives the remainder: the emission value left after the paid floors. Every
+other miner receives 115% of its floors. When `V <= P` (a **shortfall**) floors are paid pro rata
+and there is no remainder. A miner's **surplus** is everything it is paid beyond 100% of its
+floors: its 15% bonus, plus the remainder for the top miner, or its pro rata share above its floors
+in a shortfall where `V > F`.
 
 The **pricing snapshot** for a weight block has three inputs. The daily miner emission is
 `7200 x alpha_out_emission x miner share x` the mechanism's share of the emission split, where the
@@ -418,8 +421,8 @@ to miners since block 9,607,465. Alpha's TAO price is the chain's moving average
 finalized state at that block. TAO/USD comes from CoinGecko; a failed request reuses the last quote,
 read back from the validator's stored allocations after a restart, for up to 7,200 blocks (a day).
 A snapshot is fixed once per block. When no snapshot is available, all weight is
-split in floor proportions. That still covers paid floors whenever they are funded, and only the
-top miner's surplus changes for that cycle.
+split in floor proportions. That still covers paid floors whenever they are funded but spreads the
+top miner's remainder across all miners, and no surplus is measured or donated that cycle.
 
 ### Surplus beneficiary
 
@@ -435,11 +438,11 @@ event index) stays in force until replaced, and a null `beneficiary_hotkey` clea
 that predate this event quarantine a batch carrying it, so every validator must upgrade before a
 miner emits one.
 
-At weight time a donor keeps its floor weight and gives its surplus weight to the beneficiary's UID;
-only the top miner has surplus to give. The beneficiary may be any registered hotkey, including the
-burn UID. Each donation moves only the donor's own surplus, computed before any donation, so chains
-and cycles never pass weight on twice. An unregistered beneficiary, a self-designation, a shortfall
-or an unpriced cycle donates nothing.
+At weight time a donor keeps its floor weight and gives its surplus weight to the beneficiary's UID.
+The beneficiary may be any registered hotkey, including the burn UID. Each donation moves only the
+donor's own surplus, computed before any donation, so chains and cycles never pass weight on twice.
+An unregistered beneficiary, a self-designation, a shortfall with `V <= F` or an unpriced cycle
+donates nothing.
 The reference miner commits the hotkey configured in `BITCAST_X_MINER_SURPLUS_BENEFICIARY` once it
 differs from the miner's latest designation; unsetting it commits a clearing event.
 

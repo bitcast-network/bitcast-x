@@ -377,8 +377,10 @@ def test_every_miner_is_paid_its_floor_share_in_usd() -> None:
     assert allocation.weights[1] * 1000.0 == approx(977.0)
     assert allocation.weights[2] * 1000.0 == approx(23.0)
     assert allocation.total_floors_usd == 200.0
-    assert allocation.floor_weights.tolist() == approx([0.0, 0.207, 0.023])
-    assert allocation.surplus_weights.tolist() == approx([0.0, 0.77, 0.0])
+    # Each miner's floor weight is 100% of its floors; its 15% bonus, and the top miner's
+    # remainder, are surplus.
+    assert allocation.floor_weights.tolist() == approx([0.0, 0.18, 0.02])
+    assert allocation.surplus_weights.tolist() == approx([0.0, 0.027 + 0.77, 0.003])
 
 
 def test_tied_largest_floors_give_the_remainder_to_the_lowest_uid() -> None:
@@ -392,7 +394,7 @@ def test_tied_largest_floors_give_the_remainder_to_the_lowest_uid() -> None:
         emission_value_usd=1000.0,
     )
 
-    assert allocation.surplus_weights.tolist() == approx([0.0, 0.0, 0.885])
+    assert allocation.weights.tolist() == approx([0.0, 0.0575, 0.0575 + 0.885])
 
 
 @pytest.mark.parametrize("emission_value_usd", [None, 1000.0])
@@ -419,39 +421,40 @@ def test_non_positive_emission_value_is_rejected(emission_value_usd: float) -> N
         pytest.param(
             {"miner-a": "miner-b"},
             MINERS,
-            # Top miner a keeps its $207 floor weight and gives its 0.77 remainder away.
-            approx([0.0, 0.207, 0.023 + 0.77]),
-            approx([0.0, 0.77, 0.0]),
-            id="winner-keeps-floor-weight-and-gives-remainder",
+            # Top miner a keeps its $180 floors and gives its $27 bonus and 0.77 remainder away.
+            approx([0.0, 0.18, 0.023 + 0.797]),
+            approx([0.0, 0.797, 0.0]),
+            id="top-miner-keeps-floors-and-gives-bonus-and-remainder",
         ),
         pytest.param(
             {"miner-a": "owner"},
             {**MINERS, "owner": 0},
-            approx([0.77, 0.207, 0.023]),
-            approx([0.0, 0.77, 0.0]),
-            id="burn-uid-can-receive-remainder",
+            approx([0.797, 0.18, 0.023]),
+            approx([0.0, 0.797, 0.0]),
+            id="burn-uid-can-receive-surplus",
         ),
         pytest.param(
             {"miner-b": "miner-a"},
             MINERS,
-            approx([0.0, 0.977, 0.023]),
-            approx([0.0, 0.0, 0.0]),
-            id="miner-without-remainder-gives-nothing",
+            # Miner b keeps its $20 floors and gives its $3 bonus away.
+            approx([0.0, 0.98, 0.02]),
+            approx([0.0, 0.0, 0.003]),
+            id="other-miner-gives-its-bonus",
         ),
         pytest.param(
             {"miner-a": "miner-b", "miner-b": "miner-a"},
             MINERS,
-            # Each donation moves only the donor's own remainder, never one received.
-            approx([0.0, 0.207, 0.023 + 0.77]),
-            approx([0.0, 0.77, 0.0]),
-            id="cycle-moves-the-remainder-once",
+            # Each donation moves only the donor's own surplus, never one received.
+            approx([0.0, 0.18 + 0.003, 0.02 + 0.797]),
+            approx([0.0, 0.797, 0.003]),
+            id="cycle-moves-each-surplus-once",
         ),
         pytest.param(
             {"miner-a": "unregistered"},
             MINERS,
             approx([0.0, 0.977, 0.023]),
             approx([0.0, 0.0, 0.0]),
-            id="unregistered-beneficiary-leaves-remainder-with-winner",
+            id="unregistered-beneficiary-leaves-surplus-with-donor",
         ),
         pytest.param(
             {"miner-a": "miner-a"},
@@ -479,6 +482,22 @@ def test_surplus_beneficiaries_receive_donor_surplus(
     assert allocation.weights.tolist() == expected
     assert allocation.donated_weights.tolist() == donated
     assert allocation.weights.sum() == approx(1.0)
+
+
+def test_partial_bonus_beyond_full_floors_is_surplus() -> None:
+    # $220 covers the $200 floors but not the $230 paid floors, so each miner is paid 110% of
+    # its floors pro rata; miner b's $2 beyond its $20 floors is surplus it can give away.
+    allocation = allocate_floor_first_weights(
+        FLOOR_VS_SCORE,
+        MINERS,
+        [0, 1, 2],
+        emission_value_usd=220.0,
+        surplus_beneficiaries={"miner-b": "miner-a"},
+    )
+
+    assert allocation.floor_weights.tolist() == approx([0.0, 180 / 220, 20 / 220])
+    assert allocation.donated_weights.tolist() == approx([0.0, 0.0, 2 / 220])
+    assert allocation.weights.tolist() == approx([0.0, 0.9 + 2 / 220, 0.1 - 2 / 220])
 
 
 @pytest.mark.parametrize("emission_value_usd", [None, 115.0])

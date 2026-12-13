@@ -10,9 +10,12 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 - Each miner is now paid 115% of its daily USD floors instead of 95%; the top miner still receives
   everything left. A shortfall now starts once the emission value is at or below 115% of total
-  floors, so emission between 100% and 115% of floors is split pro rata with no top-miner surplus.
-  `funding_ratio` is measured against the paid 115% of floors. Upgrade every validator together so
-  they set the same weights.
+  floors, so emission between 100% and 115% of floors is split pro rata with no top-miner remainder.
+  `funding_ratio` is measured against the paid 115% of floors.
+- A miner's surplus is now everything it is paid beyond 100% of its floors, so every miner's
+  surplus beneficiary receives that miner's 15% bonus, and the top miner's also receives the
+  remainder. `floor_weights` in `weight_allocations` now record 100% of floors.
+- Upgrade every validator together so they set the same weights.
 
 ### Open-campaign submission results
 
