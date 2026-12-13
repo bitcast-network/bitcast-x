@@ -269,8 +269,15 @@ is:
 A winner needs a score of at least `0.70` and a margin of at least `0.10` over the runner-up. An
 exact tie, weak match, or narrow margin abstains rather than assigning the tweet.
 
-Every submitted tweet receives an accepted, pending, or rejected reason for the current campaign
-cycle. Final reconciliation waits for unavailable evidence until 900 blocks after the campaign's
+Every open-campaign submission receives its own accepted, pending, or rejected result for the
+current campaign cycle, carrying its `miner_hotkey`, `submission_id`, and referenced `claim_id`.
+Invalid candidates retain their own failure reason, including pending qualification before close.
+Only the latest valid submission per miner competes; superseded valid submissions and valid
+submissions that lose to a winner receive `duplicate_tweet`. When the matcher abstains, each
+competing submission receives its reason and scores. At most one submission per tweet is accepted.
+Attribution summary counts count submissions; scored tweet counts and rewards still count only
+the accepted tweet. Exclusive campaigns retain their single result per tweet.
+Final reconciliation waits for unavailable evidence until 900 blocks after the campaign's
 settlement block (its emission start, or its scoring close when it has none), so a temporary outage
 cannot make validators freeze different results. Evidence still unavailable after that remains
 `evidence_unavailable` pending rather than rejecting the tweet or blocking independently verifiable

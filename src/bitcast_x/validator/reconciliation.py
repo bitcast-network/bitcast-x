@@ -319,39 +319,55 @@ class CampaignReconciler:
         for tweet_id in ordered_tweets:
             all_candidates = sorted(by_tweet[tweet_id], key=lambda item: item.order)
             exclusive_submission = self._exclusive_submission(campaign, all_candidates)
-            if tweet_id in unavailable_tweet_ids:
-                output.append(
-                    self._pending_evidence(
-                        tweet_id,
-                        campaign,
-                        submission=exclusive_submission,
-                    )
-                )
-                continue
             candidates = [
                 item
                 for item in all_candidates
                 if item.position.block <= campaign.access.scoring_close_block
             ]
-            if not candidates:
-                output.append(
+            decision_submissions: list[SubmissionEvent | None]
+            if campaign.access.exclusive_miner_hotkey is None:
+                output.extend(
                     self._reject(
                         tweet_id,
                         campaign,
                         AttributionReason.LATE_SUBMISSION,
-                        submission=exclusive_submission,
+                        submission=item.submission,
                     )
+                    for item in all_candidates
+                    if item.position.block > campaign.access.scoring_close_block
+                )
+                if not candidates:
+                    continue
+                decision_submissions = [item.submission for item in candidates]
+            else:
+                decision_submissions = [exclusive_submission]
+            if tweet_id in unavailable_tweet_ids:
+                output.extend(
+                    self._pending_evidence(tweet_id, campaign, submission=submission)
+                    for submission in decision_submissions
+                )
+                continue
+            if not candidates:
+                output.extend(
+                    self._reject(
+                        tweet_id,
+                        campaign,
+                        AttributionReason.LATE_SUBMISSION,
+                        submission=submission,
+                    )
+                    for submission in decision_submissions
                 )
                 continue
             tweet = fetched[tweet_id]
             if tweet is None:
-                output.append(
+                output.extend(
                     self._reject(
                         tweet_id,
                         campaign,
                         AttributionReason.TWEET_NOT_FOUND,
-                        submission=exclusive_submission,
+                        submission=submission,
                     )
+                    for submission in decision_submissions
                 )
                 continue
             try:
@@ -360,13 +376,14 @@ class CampaignReconciler:
                     if not await self._has_required_link(campaign.required_link, tweet):
                         campaign_failure = AttributionReason.REQUIRED_LINK_MISSING
                 if campaign_failure is not None:
-                    output.append(
+                    output.extend(
                         self._reject(
                             tweet_id,
                             campaign,
                             campaign_failure,
-                            submission=exclusive_submission,
+                            submission=submission,
                         )
+                        for submission in decision_submissions
                     )
                     continue
                 if campaign.access.exclusive_miner_hotkey is not None:
@@ -379,7 +396,7 @@ class CampaignReconciler:
                         )
                     )
                     continue
-                result = await self._open(
+                results = await self._open(
                     campaign,
                     tweet,
                     candidates,
@@ -396,17 +413,19 @@ class CampaignReconciler:
                     tweet_id,
                     exc,
                 )
-                output.append(
-                    self._pending_evidence(
-                        tweet_id,
-                        campaign,
-                        submission=exclusive_submission,
-                    )
+                output.extend(
+                    self._pending_evidence(tweet_id, campaign, submission=submission)
+                    for submission in decision_submissions
                 )
                 continue
-            output.append(result)
-            if result.accepted and result.miner_hotkey is not None and result.claim_id is not None:
-                consumed.add((result.miner_hotkey, result.claim_id))
+            output.extend(results)
+            for result in results:
+                if (
+                    result.accepted
+                    and result.miner_hotkey is not None
+                    and result.claim_id is not None
+                ):
+                    consumed.add((result.miner_hotkey, result.claim_id))
         return output
 
     def _campaign_failure(
@@ -554,17 +573,14 @@ class CampaignReconciler:
         consumed: set[tuple[str, str]],
         *,
         through_block: int | None,
-    ) -> AttributionResult:
+    ) -> list[AttributionResult]:
         claims_by_id = {
             (item.miner_hotkey, item.claim.claim_id, item.history_start): item for item in claims
         }
         valid_by_miner: dict[str, MatchCandidate] = {}
-        located_by_candidate: dict[tuple[str, str], _LocatedClaim] = {}
         submission_by_candidate: dict[tuple[str, str], SubmissionEvent] = {}
         failures: list[tuple[tuple[int, int, int, str], AttributionReason]] = []
-        pending_qualification: dict[
-            tuple[int, int, int, str], tuple[ClaimEvent, SubmissionEvent]
-        ] = {}
+        pending_qualification: set[tuple[int, int, int, str]] = set()
         for located in submissions:
             event = located.submission
             claim = claims_by_id.get(
@@ -606,7 +622,7 @@ class CampaignReconciler:
                     through_block is not None
                     and through_block < campaign.access.scoring_close_block
                 ):
-                    pending_qualification[located.order] = (claim.claim, event)
+                    pending_qualification.add(located.order)
                 continue
             candidate = MatchCandidate(
                 miner_hotkey=claim.miner_hotkey,
@@ -614,57 +630,60 @@ class CampaignReconciler:
                 draft=located.reveal.draft,
             )
             valid_by_miner[claim.miner_hotkey] = candidate
-            located_by_candidate[(candidate.miner_hotkey, candidate.claim_id)] = claim
             submission_by_candidate[(candidate.miner_hotkey, candidate.claim_id)] = event
-        if not valid_by_miner:
-            reason = max(failures, default=((0, 0, 0, ""), AttributionReason.CLAIM_NOT_ACTIVE))[1]
-            latest_order = max(failures, default=((0, 0, 0, ""), reason))[0]
-            if latest_order in pending_qualification:
-                claim_event, event = pending_qualification[latest_order]
-                return AttributionResult(
-                    tweet_id=tweet.tweet_id,
-                    campaign_id=campaign.access.campaign_id,
-                    accepted=False,
-                    reason=reason,
-                    pending=True,
-                    miner_hotkey=event.miner_hotkey,
-                    submission_id=event.submission_id,
-                    claim_id=claim_event.claim_id,
-                )
-            return self._reject(
+        submissions_by_order = {item.order: item.submission for item in submissions}
+        results = [
+            self._reject(
                 tweet.tweet_id,
                 campaign,
                 reason,
+                submission=submissions_by_order[order],
+                pending=order in pending_qualification,
             )
+            for order, reason in failures
+        ]
+        if not valid_by_miner:
+            return results
         decision = choose_match(
             tweet.text,
             list(valid_by_miner.values()),
             public_text=_public_match_text(campaign),
         )
-        if decision.winner is None:
-            reason = AttributionReason(decision.reason)
-            return AttributionResult(
+        winner_submission = (
+            submission_by_candidate[(decision.winner.miner_hotkey, decision.winner.claim_id)]
+            if decision.winner is not None
+            else None
+        )
+        failed_orders = {order for order, _ in failures}
+        for located in submissions:
+            if located.order in failed_orders:
+                continue
+            event = located.submission
+            latest = valid_by_miner[event.miner_hotkey]
+            selected = submission_by_candidate[(latest.miner_hotkey, latest.claim_id)]
+            accepted = event is winner_submission
+            result = AttributionResult(
                 tweet_id=tweet.tweet_id,
                 campaign_id=campaign.access.campaign_id,
-                accepted=False,
-                reason=reason,
+                accepted=accepted,
+                reason=(
+                    AttributionReason.ACCEPTED
+                    if accepted
+                    else AttributionReason.DUPLICATE_TWEET
+                    if decision.winner is not None or event is not selected
+                    else AttributionReason(decision.reason)
+                ),
+                miner_hotkey=event.miner_hotkey,
+                submission_id=event.submission_id,
+                claim_id=event.claim_id,
                 winner_score=decision.winner_score,
                 runner_up_score=decision.runner_up_score,
             )
-        winner = decision.winner
-        winner_claim = located_by_candidate[(winner.miner_hotkey, winner.claim_id)]
-        winner_submission = submission_by_candidate[(winner.miner_hotkey, winner.claim_id)]
-        return AttributionResult(
-            tweet_id=tweet.tweet_id,
-            campaign_id=campaign.access.campaign_id,
-            accepted=True,
-            reason=AttributionReason.ACCEPTED,
-            miner_hotkey=winner.miner_hotkey,
-            submission_id=winner_submission.submission_id,
-            claim_id=winner_claim.claim.claim_id,
-            winner_score=decision.winner_score,
-            runner_up_score=decision.runner_up_score,
-        )
+            if accepted:
+                results.insert(0, result)
+            else:
+                results.append(result)
+        return results
 
     @staticmethod
     def _active_claim_identities(
@@ -735,14 +754,17 @@ class CampaignReconciler:
         reason: AttributionReason,
         *,
         submission: SubmissionEvent | None = None,
+        pending: bool = False,
     ) -> AttributionResult:
         return AttributionResult(
             tweet_id=tweet_id,
             campaign_id=campaign.access.campaign_id,
             accepted=False,
             reason=reason,
+            pending=pending,
             miner_hotkey=submission.miner_hotkey if submission is not None else None,
             submission_id=submission.submission_id if submission is not None else None,
+            claim_id=submission.claim_id if submission is not None else None,
         )
 
     @staticmethod
@@ -762,4 +784,5 @@ class CampaignReconciler:
             pending=True,
             miner_hotkey=submission.miner_hotkey if submission is not None else None,
             submission_id=submission.submission_id if submission is not None else None,
+            claim_id=submission.claim_id if submission is not None else None,
         )
