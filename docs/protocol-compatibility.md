@@ -58,7 +58,7 @@ strings are consensus-visible contracts.
   canonical hash. Validators before software 3.1.0 quarantine a batch that carries it, so every
   validator must run 3.1.0 or later before a miner emits one. Changing the event fields or how a
   designation takes effect is a compatibility change.
-- Weights are floor-first: each miner is paid 95% of its USD floors at the block's pricing snapshot
+- Weights are floor-first: each miner is paid 115% of its USD floors at the block's pricing snapshot
   and the miner with the largest floors receives the remainder. Alpha's price and the emission come
   from finalized chain state; only the TAO/USD quote differs between validators, so their vectors
   differ slightly and the chain's consensus reconciles them. Changing the weight formula or its

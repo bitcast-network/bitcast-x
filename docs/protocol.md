@@ -389,24 +389,24 @@ Reward construction then:
 Each accepted tweet's frozen daily USD **floor** is what its miner owes the creator for each day of
 the campaign's seven-day emission window. A **miner's floor** is the sum over its tweets in campaigns
 whose emission window contains the weight block, counting each `(campaign, tweet)` once. Weights
-pay every miner 95% of its floors in USD, then give everything left to the top miner:
+pay every miner 115% of its floors in USD, then give everything left to the top miner:
 
 ```text
 V = daily miner emission (alpha) x alpha price (USD)       # emission value
 F = sum of miner floors (USD per day)
-P = 0.95 x F                                               # paid floors
+P = 1.15 x F                                               # paid floors
 funding ratio = min(1, V / P)
 
-floor weight_i   = 0.95 x floor_i / V            when V > P
+floor weight_i   = 1.15 x floor_i / V            when V > P
 surplus weight_w = 1 - P / V                     when V > P, for the top miner w only
 weight_i         = floor weight_i + surplus weight_i
 ```
 
 The **top miner** is the one with the largest floors; the lowest UID wins a tie. Because every
-miner's floors are cut by the same 5%, it is also the miner that earns the most after the cut, and
-it alone receives the **surplus**: the emission value left after the paid floors. Every other miner
-receives 95% of its floors. When `V <= P` (a **shortfall**) every miner receives `floor_i / F`:
-floors are paid pro rata and there is no surplus.
+miner's floors are scaled by the same 115%, it is also the miner that earns the most from its
+floors, and it alone receives the **surplus**: the emission value left after the paid floors. Every
+other miner receives 115% of its floors. When `V <= P` (a **shortfall**) every miner receives
+`floor_i / F`: floors are paid pro rata and there is no surplus.
 
 The **pricing snapshot** for a weight block has three inputs. The daily miner emission is
 `7200 x alpha_out_emission x miner share x` the mechanism's share of the emission split, where the

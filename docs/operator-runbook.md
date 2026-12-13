@@ -64,7 +64,7 @@ the validator logs `scoring tweet with incomplete engagement evidence`.
 
 ### Floor-first weights and pricing
 
-Weights pay each miner 95% of its USD floors and give the rest to the miner with the largest
+Weights pay each miner 115% of its USD floors and give the rest to the miner with the largest
 floors (see the [protocol](protocol.md#floor-first-weights)). Each cycle reads alpha's
 moving-average price and the miner emission at the finalized block and requests TAO/USD from
 `api.coingecko.com`, so validators need outbound HTTPS to it. A failed request reuses the last

@@ -6,6 +6,14 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ## [3.1.0] - Unreleased
 
+### Miner floor bonus
+
+- Each miner is now paid 115% of its daily USD floors instead of 95%; the top miner still receives
+  everything left. A shortfall now starts once the emission value is at or below 115% of total
+  floors, so emission between 100% and 115% of floors is split pro rata with no top-miner surplus.
+  `funding_ratio` is measured against the paid 115% of floors. Upgrade every validator together so
+  they set the same weights.
+
 ### Open-campaign submission results
 
 - Return every open-campaign submission's identity with its rejection or pending result, so

@@ -305,31 +305,31 @@ MINERS = {"miner-a": 1, "miner-b": 2}
         pytest.param(
             FLOOR_VS_SCORE,
             1000.0,
-            # Floors are $180/$20, so 95% of them is $171/$19 of the $1000 emission; the 0.81
+            # Floors are $180/$20, so 115% of them is $207/$23 of the $1000 emission; the 0.77
             # remainder goes to miner a for the larger floors even though b has the larger score.
-            approx([0.0, 0.171 + 0.81, 0.019]),
+            approx([0.0, 0.207 + 0.77, 0.023]),
             1.0,
             id="paid-floors-then-remainder-to-largest-floors",
         ),
         pytest.param(
             FLOOR_VS_SCORE,
-            200.0,
-            # Emission covers the $190 paid floors but not the $200 full floors: the $10 left
-            # still goes to the top miner instead of a pro rata split.
-            approx([0.0, 0.855 + 0.05, 0.095]),
-            1.0,
-            id="emission-between-paid-and-full-floors-leaves-a-remainder",
-        ),
-        pytest.param(
-            FLOOR_VS_SCORE,
-            190.0,
+            230.0,
             approx([0.0, 0.9, 0.1]),
             1.0,
             id="exactly-funded-paid-floors-leave-no-remainder",
         ),
         pytest.param(
             FLOOR_VS_SCORE,
-            95.0,
+            220.0,
+            # Emission covers the $200 full floors but not the $230 paid floors: a shortfall,
+            # so floors are paid pro rata and the top miner gets no remainder.
+            approx([0.0, 0.9, 0.1]),
+            220.0 / 230.0,
+            id="emission-between-full-and-paid-floors-is-a-shortfall",
+        ),
+        pytest.param(
+            FLOOR_VS_SCORE,
+            115.0,
             approx([0.0, 0.9, 0.1]),
             0.5,
             id="shortfall-pays-floors-pro-rata",
@@ -343,7 +343,7 @@ MINERS = {"miner-a": 1, "miner-b": 2}
         ),
         pytest.param(
             REPEATED_MATCH,
-            95.0,
+            115.0,
             # Counted twice, miner a's floors would be $100 against b's $50.
             approx([0.0, 0.5, 0.5]),
             1.0,
@@ -374,11 +374,11 @@ def test_every_miner_is_paid_its_floor_share_in_usd() -> None:
         FLOOR_VS_SCORE, MINERS, [0, 1, 2], emission_value_usd=1000.0
     )
 
-    assert allocation.weights[1] * 1000.0 == approx(981.0)
-    assert allocation.weights[2] * 1000.0 == approx(19.0)
+    assert allocation.weights[1] * 1000.0 == approx(977.0)
+    assert allocation.weights[2] * 1000.0 == approx(23.0)
     assert allocation.total_floors_usd == 200.0
-    assert allocation.floor_weights.tolist() == approx([0.0, 0.171, 0.019])
-    assert allocation.surplus_weights.tolist() == approx([0.0, 0.81, 0.0])
+    assert allocation.floor_weights.tolist() == approx([0.0, 0.207, 0.023])
+    assert allocation.surplus_weights.tolist() == approx([0.0, 0.77, 0.0])
 
 
 def test_tied_largest_floors_give_the_remainder_to_the_lowest_uid() -> None:
@@ -392,7 +392,7 @@ def test_tied_largest_floors_give_the_remainder_to_the_lowest_uid() -> None:
         emission_value_usd=1000.0,
     )
 
-    assert allocation.surplus_weights.tolist() == approx([0.0, 0.0, 0.905])
+    assert allocation.surplus_weights.tolist() == approx([0.0, 0.0, 0.885])
 
 
 @pytest.mark.parametrize("emission_value_usd", [None, 1000.0])
@@ -419,22 +419,22 @@ def test_non_positive_emission_value_is_rejected(emission_value_usd: float) -> N
         pytest.param(
             {"miner-a": "miner-b"},
             MINERS,
-            # Top miner a keeps its $171 floor weight and gives its 0.81 remainder away.
-            approx([0.0, 0.171, 0.019 + 0.81]),
-            approx([0.0, 0.81, 0.0]),
+            # Top miner a keeps its $207 floor weight and gives its 0.77 remainder away.
+            approx([0.0, 0.207, 0.023 + 0.77]),
+            approx([0.0, 0.77, 0.0]),
             id="winner-keeps-floor-weight-and-gives-remainder",
         ),
         pytest.param(
             {"miner-a": "owner"},
             {**MINERS, "owner": 0},
-            approx([0.81, 0.171, 0.019]),
-            approx([0.0, 0.81, 0.0]),
+            approx([0.77, 0.207, 0.023]),
+            approx([0.0, 0.77, 0.0]),
             id="burn-uid-can-receive-remainder",
         ),
         pytest.param(
             {"miner-b": "miner-a"},
             MINERS,
-            approx([0.0, 0.981, 0.019]),
+            approx([0.0, 0.977, 0.023]),
             approx([0.0, 0.0, 0.0]),
             id="miner-without-remainder-gives-nothing",
         ),
@@ -442,21 +442,21 @@ def test_non_positive_emission_value_is_rejected(emission_value_usd: float) -> N
             {"miner-a": "miner-b", "miner-b": "miner-a"},
             MINERS,
             # Each donation moves only the donor's own remainder, never one received.
-            approx([0.0, 0.171, 0.019 + 0.81]),
-            approx([0.0, 0.81, 0.0]),
+            approx([0.0, 0.207, 0.023 + 0.77]),
+            approx([0.0, 0.77, 0.0]),
             id="cycle-moves-the-remainder-once",
         ),
         pytest.param(
             {"miner-a": "unregistered"},
             MINERS,
-            approx([0.0, 0.981, 0.019]),
+            approx([0.0, 0.977, 0.023]),
             approx([0.0, 0.0, 0.0]),
             id="unregistered-beneficiary-leaves-remainder-with-winner",
         ),
         pytest.param(
             {"miner-a": "miner-a"},
             MINERS,
-            approx([0.0, 0.981, 0.019]),
+            approx([0.0, 0.977, 0.023]),
             approx([0.0, 0.0, 0.0]),
             id="self-designation-is-ignored",
         ),
@@ -481,7 +481,7 @@ def test_surplus_beneficiaries_receive_donor_surplus(
     assert allocation.weights.sum() == approx(1.0)
 
 
-@pytest.mark.parametrize("emission_value_usd", [None, 95.0])
+@pytest.mark.parametrize("emission_value_usd", [None, 115.0])
 def test_nothing_is_donated_without_a_surplus(emission_value_usd: float | None) -> None:
     allocation = allocate_floor_first_weights(
         FLOOR_VS_SCORE,
