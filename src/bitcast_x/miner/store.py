@@ -671,13 +671,9 @@ class MinerStore:
         return row is not None
 
     def rejected_claim_submissions(self, claim_id: str) -> tuple[str, ...]:
-        """Return the rejected submissions of a consumed claim that may carry a correction.
+        """Return a consumed claim's submissions if all hold a final validator rejection, else ().
 
-        Empty unless the claim was consumed in the current history and every submission citing
-        it holds a final rejection synced from the results API. Pending or attributed
-        submissions, local rejections such as a resumed history, and claims from an earlier
-        history never qualify. A synced rejection may still have passed attribution (its brief
-        check failed), so callers confirm each attribution before accepting a correction.
+        Only claims of the current history qualify; local rejections (a resumed history) do not.
         """
 
         with self._connect() as connection:
@@ -692,7 +688,6 @@ class MinerStore:
                   AND claim.batch_history_id = COALESCE(
                       (SELECT history_id FROM history_state WHERE singleton = 1), ''
                   )
-                ORDER BY submission.event_id
                 """,
                 (claim_id, EventStatus.CONSUMED.value),
             ).fetchall()

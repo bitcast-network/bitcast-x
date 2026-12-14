@@ -390,25 +390,15 @@ class MinerControlService:
     async def _require_correctable_claim(self, claim_id: str) -> None:
         """Refuse a consumed claim unless validators rejected the attribution of all its tweets.
 
-        Validators consume a claim only by accepting a tweet's attribution, so a creator who
-        submitted the wrong post can correct it. A tweet rejected only by the brief check kept
-        its attribution, which consumed the claim. The claim is never reopened for new drafts.
+        Validators consume a claim only by accepting an attribution, so a wrong post can be
+        corrected; a tweet that only failed its brief check still consumed the claim.
         """
 
-        store = self.sdk.engine.store
-        rejected = store.rejected_claim_submissions(claim_id)
+        rejected = self.sdk.engine.store.rejected_claim_submissions(claim_id)
         if rejected and self.results_client is not None:
-            results = await asyncio.gather(
-                *(self.results_client.submission(submission_id) for submission_id in rejected)
-            )
-            # Re-read after awaiting: the caller queues without yielding, so a correction
-            # queued meanwhile by a concurrent request is seen here.
-            if (
-                all(
-                    (result.get("attribution") or {}).get("status") == "rejected"
-                    for result in results
-                )
-                and store.rejected_claim_submissions(claim_id) == rejected
+            results = await asyncio.gather(*map(self.results_client.submission, rejected))
+            if all(
+                (result.get("attribution") or {}).get("status") == "rejected" for result in results
             ):
                 return
         raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
