@@ -670,6 +670,34 @@ class MinerStore:
             ).fetchone()
         return row is not None
 
+    def rejected_claim_submissions(self, claim_id: str) -> tuple[str, ...]:
+        """Return a consumed claim's submissions if all hold a final validator rejection, else ().
+
+        Only claims of the current history qualify; local rejections (a resumed history) do not.
+        """
+
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT submission.event_id, submission.status, submission.rejection_reason
+                FROM events claim
+                JOIN events submission
+                  ON submission.kind = 'submission'
+                 AND json_extract(submission.payload_json, '$.claim_id') = claim.event_id
+                WHERE claim.event_id = ? AND claim.kind = 'claim' AND claim.status = ?
+                  AND claim.batch_history_id = COALESCE(
+                      (SELECT history_id FROM history_state WHERE singleton = 1), ''
+                  )
+                """,
+                (claim_id, EventStatus.CONSUMED.value),
+            ).fetchall()
+        if any(
+            row["status"] != EventStatus.REJECTED.value or row["rejection_reason"] is not None
+            for row in rows
+        ):
+            return ()
+        return tuple(str(row["event_id"]) for row in rows)
+
     def queued(self, *, limit: int) -> list[tuple[ProtocolEvent, int]]:
         """Return unbatched events in stable insertion order with their creation times."""
 

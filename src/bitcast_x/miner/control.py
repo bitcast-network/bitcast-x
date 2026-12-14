@@ -336,7 +336,7 @@ class MinerControlService:
             if claim.get("creator_x_id") != creator_x_id:
                 raise ProtocolError("claim creator does not match submission creator")
             if not claim.get("usability", {}).get("safe_to_post", False):
-                raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
+                await self._require_correctable_claim(claim_id)
             operation_snapshot_id = str(claim["campaign_snapshot_id"])
             operation_ecosystem_ids = tuple(claim.get("ecosystem_ids", []))
         else:
@@ -386,6 +386,22 @@ class MinerControlService:
         if submission is None:
             raise ProtocolError("durable submission disappeared")
         return submission
+
+    async def _require_correctable_claim(self, claim_id: str) -> None:
+        """Refuse a consumed claim unless validators rejected the attribution of all its tweets.
+
+        Validators consume a claim only by accepting an attribution, so a wrong post can be
+        corrected; a tweet that only failed its brief check still consumed the claim.
+        """
+
+        rejected = self.sdk.engine.store.rejected_claim_submissions(claim_id)
+        if rejected and self.results_client is not None:
+            results = await asyncio.gather(*map(self.results_client.submission, rejected))
+            if all(
+                (result.get("attribution") or {}).get("status") == "rejected" for result in results
+            ):
+                return
+        raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
 
     @staticmethod
     def _claim_resource(receipt: dict[str, object]) -> dict[str, Any]:

@@ -26,7 +26,7 @@ from bitcast_x.miner import (
 from bitcast_x.miner.api import _ERROR_STATUS, create_control_app
 from bitcast_x.miner.control import MinerControlService
 from bitcast_x.miner.engine import CapacityBudget
-from bitcast_x.miner.errors import ErrorCode
+from bitcast_x.miner.errors import ErrorCode, OperationError
 from bitcast_x.miner.web import build_miner_api
 from bitcast_x.protocol import (
     CampaignAccess,
@@ -1018,6 +1018,115 @@ def test_unsafe_claim_submission_is_refused_with_its_code(tmp_path: Path) -> Non
         400,
         _refusal("claim_not_safe_to_post", "claim is not safe to post"),
     )
+
+
+class AttributionResults(Results):
+    """Central double reporting each submission's attribution decision."""
+
+    def __init__(self) -> None:
+        self.attribution: dict[str, str] = {}
+
+    async def submission(self, submission_id: str) -> dict[str, Any]:
+        result = await super().submission(submission_id)
+        if submission_id in self.attribution:
+            result["attribution"] = {"status": self.attribution[submission_id]}
+        return result
+
+
+def _claim_service(tmp_path: Path) -> tuple[MinerEngine, MinerControlService, AttributionResults]:
+    """A qualified service over a fresh store, driven without HTTP to control batch timing."""
+
+    engine = MinerEngine(
+        miner_hotkey=MINER,
+        store=MinerStore(tmp_path / "miner.sqlite3"),
+        submitter=Submitter(),
+    )
+
+    async def qualification() -> dict[str, object]:
+        return {"eligible": True, "reason": "eligible"}
+
+    results = AttributionResults()
+    service = MinerControlService(
+        MinerSdk(engine, qualification_provider=qualification),
+        Feed(),
+        commit_timeout_seconds=5,
+        results_client=results,  # type: ignore[arg-type]
+    )
+    return engine, service, results
+
+
+def _consumed_claim(engine: MinerEngine, service: MinerControlService) -> tuple[str, str]:
+    """Create a claim, submit tweet 111 for it and finalize, returning both IDs."""
+
+    claim_id = asyncio.run(
+        service.create_claim("campaign", "123", "Exact draft", idempotency_key="claim-key-0001")
+    )["claim_id"]
+    submission_id = _submit_for_claim(service, claim_id, "111")["submission_id"]
+    asyncio.run(engine.commit_ready(force=True))
+    return claim_id, submission_id
+
+
+def _submit_for_claim(service: MinerControlService, claim_id: str, tweet_id: str) -> dict[str, Any]:
+    return asyncio.run(
+        service.submit_tweet(
+            "campaign", tweet_id, claim_id, "123", idempotency_key=f"submission-{tweet_id}"
+        )
+    )
+
+
+def _refused_as_unsafe(service: MinerControlService, claim_id: str, tweet_id: str) -> None:
+    with pytest.raises(OperationError) as refusal:
+        _submit_for_claim(service, claim_id, tweet_id)
+    assert refusal.value.code is ErrorCode.CLAIM_NOT_SAFE_TO_POST
+
+
+def test_rejected_claim_takes_one_corrected_tweet_at_a_time(tmp_path: Path) -> None:
+    """A wrong post can be replaced after its attribution is rejected, without reopening it."""
+
+    engine, service, results = _claim_service(tmp_path)
+    claim_id, wrong = _consumed_claim(engine, service)
+
+    _refused_as_unsafe(service, claim_id, "222")  # The wrong post is still under review.
+    service.sdk.record_submission_result(wrong, EventStatus.REJECTED)
+    results.attribution[wrong] = "rejected"
+    correction = _submit_for_claim(service, claim_id, "222")
+    _refused_as_unsafe(service, claim_id, "333")  # The correction is still queued.
+
+    assert correction["claim_id"] == claim_id
+    assert correction["status"] == "tweet_received"
+    usability = service.claim_status(claim_id)["usability"]  # type: ignore[index]
+    assert usability["safe_to_post"] is False
+    assert usability["consumed_by_submission_id"] == wrong
+    assert engine.store.active_claim_ids("campaign", "123") == []
+
+    asyncio.run(engine.commit_ready(force=True))
+    usability = service.claim_status(claim_id)["usability"]  # type: ignore[index]
+    assert usability["consumed_by_submission_id"] == correction["submission_id"]
+    assert engine.store.active_claim_ids("campaign", "123") == []
+
+
+@pytest.mark.parametrize("outcome", ["attributed", "brief_failed", "history_resumed"])
+def test_claim_refuses_correction_unless_validators_rejected_attribution(
+    tmp_path: Path, outcome: str
+) -> None:
+    """A tweet whose attribution was accepted consumed the claim, even if its brief failed;
+    a local history reset is not a validator verdict."""
+
+    engine, service, results = _claim_service(tmp_path)
+    claim_id, first = _consumed_claim(engine, service)
+    if outcome == "attributed":
+        service.sdk.record_submission_result(first, EventStatus.ATTRIBUTED)
+        results.attribution[first] = "accepted"
+    elif outcome == "brief_failed":
+        # bitcast-api reports a top-level rejection while the attribution stands.
+        service.sdk.record_submission_result(first, EventStatus.REJECTED)
+        results.attribution[first] = "accepted"
+    else:
+        engine.store.resume_history()
+        assert service.sdk.submission_status(first) is EventStatus.REJECTED
+        results.attribution[first] = "rejected"
+
+    _refused_as_unsafe(service, claim_id, "222")
 
 
 def test_full_pending_queue_is_refused_with_its_code(tmp_path: Path) -> None:
