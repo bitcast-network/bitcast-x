@@ -670,10 +670,12 @@ class MinerStore:
             ).fetchone()
         return row is not None
 
-    def rejected_claim_submissions(self, claim_id: str) -> tuple[str, ...]:
-        """Return a consumed claim's submissions if all hold a final validator rejection, else ().
+    def judged_claim_submissions(self, claim_id: str) -> tuple[str, ...]:
+        """Return a consumed claim's committed submissions, or () if any is queued or settled.
 
-        Only claims of the current history qualify; local rejections (a resumed history) do not.
+        A submission qualifies while validators judge it, provisionally (verification pending)
+        or finally (rejected). Attributed, queued and locally rejected (a resumed history)
+        submissions, and claims of an earlier history, never qualify.
         """
 
         with self._connect() as connection:
@@ -692,7 +694,9 @@ class MinerStore:
                 (claim_id, EventStatus.CONSUMED.value),
             ).fetchall()
         if any(
-            row["status"] != EventStatus.REJECTED.value or row["rejection_reason"] is not None
+            row["status"]
+            not in (EventStatus.VERIFICATION_PENDING.value, EventStatus.REJECTED.value)
+            or row["rejection_reason"] is not None
             for row in rows
         ):
             return ()

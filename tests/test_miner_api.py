@@ -1080,14 +1080,17 @@ def _refused_as_unsafe(service: MinerControlService, claim_id: str, tweet_id: st
     assert refusal.value.code is ErrorCode.CLAIM_NOT_SAFE_TO_POST
 
 
-def test_rejected_claim_takes_one_corrected_tweet_at_a_time(tmp_path: Path) -> None:
-    """A wrong post can be replaced after its attribution is rejected, without reopening it."""
+@pytest.mark.parametrize("final", [False, True])
+def test_rejected_claim_takes_one_corrected_tweet_at_a_time(tmp_path: Path, final: bool) -> None:
+    """A wrong post can be replaced once its attribution is rejected, provisionally (while the
+    campaign is open) or finally, without reopening the claim."""
 
     engine, service, results = _claim_service(tmp_path)
     claim_id, wrong = _consumed_claim(engine, service)
 
-    _refused_as_unsafe(service, claim_id, "222")  # The wrong post is still under review.
-    service.sdk.record_submission_result(wrong, EventStatus.REJECTED)
+    _refused_as_unsafe(service, claim_id, "222")  # Validators have not judged it yet.
+    if final:
+        service.sdk.record_submission_result(wrong, EventStatus.REJECTED)
     results.attribution[wrong] = "rejected"
     correction = _submit_for_claim(service, claim_id, "222")
     _refused_as_unsafe(service, claim_id, "333")  # The correction is still queued.
@@ -1116,7 +1119,7 @@ def test_claim_refuses_correction_unless_validators_rejected_attribution(
     claim_id, first = _consumed_claim(engine, service)
     if outcome == "attributed":
         service.sdk.record_submission_result(first, EventStatus.ATTRIBUTED)
-        results.attribution[first] = "accepted"
+        results.attribution[first] = "rejected"  # Local attribution wins over a stale read.
     elif outcome == "brief_failed":
         # bitcast-api reports a top-level rejection while the attribution stands.
         service.sdk.record_submission_result(first, EventStatus.REJECTED)

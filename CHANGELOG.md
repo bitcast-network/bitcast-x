@@ -14,9 +14,10 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
   `duplicate_tweet`. Only the winner receives the tweet's reward status. Accepted attribution,
   scoring and reward amounts are unchanged.
 - The miner API accepts a corrected tweet for a consumed claim once validators have rejected the
-  attribution of every tweet submitted for it. Validators consume a claim only by accepting an
-  attribution, so the correction can still win; a tweet that only failed its brief check still
-  consumed the claim. The claim is never reported safe to post again for a new draft.
+  attribution of every tweet submitted for it; a provisional rejection while the campaign is open
+  is enough. Validators consume a claim only by accepting an attribution, so the correction can
+  still win; a tweet that only failed its brief check still consumed the claim. The claim is never
+  reported safe to post again for a new draft.
 
 ### Featured tweet engagement band
 

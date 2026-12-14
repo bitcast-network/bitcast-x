@@ -391,12 +391,14 @@ class MinerControlService:
         """Refuse a consumed claim unless validators rejected the attribution of all its tweets.
 
         Validators consume a claim only by accepting an attribution, so a wrong post can be
-        corrected; a tweet that only failed its brief check still consumed the claim.
+        corrected; a tweet that only failed its brief check still consumed the claim. Results
+        stay provisional until scoring closes, after which a correction is too late, so a
+        provisional attribution rejection is enough.
         """
 
-        rejected = self.sdk.engine.store.rejected_claim_submissions(claim_id)
-        if rejected and self.results_client is not None:
-            results = await asyncio.gather(*map(self.results_client.submission, rejected))
+        judged = self.sdk.engine.store.judged_claim_submissions(claim_id)
+        if judged and self.results_client is not None:
+            results = await asyncio.gather(*map(self.results_client.submission, judged))
             if all(
                 (result.get("attribution") or {}).get("status") == "rejected" for result in results
             ):
