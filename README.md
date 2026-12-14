@@ -82,12 +82,12 @@ uv run bitcast-x submission-status SUBMISSION_ID
 uv run bitcast-x qualification
 ```
 
-`claim` returns `safe_to_post` only after finalization and exact storage verification. Once every
-tweet submitted for a claim has been rejected by validators, `submit` accepts a corrected tweet for
-that claim, while the claim itself stays consumed and is never reported safe to post again. A null
-claim is the exclusive-campaign submission shape; validators independently require its committed
-creator X ID to match the fetched tweet author and enforce the campaign feed, exclusive hotkey,
-qualification and attribution rules.
+`claim` returns `safe_to_post` only after finalization and exact storage verification. Once
+validators have rejected the attribution of every tweet submitted for a claim, `submit` accepts a
+corrected tweet for that claim, while the claim itself stays consumed and is never reported safe
+to post again. A null claim is the exclusive-campaign submission shape; validators independently
+require its committed creator X ID to match the fetched tweet author and enforce the campaign feed,
+exclusive hotkey, qualification and attribution rules.
 
 ## 🛡️ Validator operation
 

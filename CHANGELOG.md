@@ -13,11 +13,12 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
   candidates retain their own reason; superseded candidates and match losers report
   `duplicate_tweet`. Only the winner receives the tweet's reward status. Accepted attribution,
   scoring and reward amounts are unchanged.
-- The miner API accepts a corrected tweet for a consumed claim once validators have rejected every
-  tweet submitted for it, for the same campaign and creator. Validators consume a claim only by
-  accepting a tweet, so the correction can still win. A claim with a pending or attributed
-  submission, or from an earlier miner history, still refuses with `claim_not_safe_to_post`, and
-  the claim is never reported safe to post again for a new draft.
+- The miner API accepts a corrected tweet for a consumed claim once validators have rejected the
+  attribution of every tweet submitted for it, for the same campaign and creator. Validators
+  consume a claim only by accepting a tweet's attribution, so the correction can still win. A
+  tweet rejected only by its brief check kept its attribution and still consumes the claim, as do
+  pending and attributed submissions and claims from an earlier miner history; these refuse with
+  `claim_not_safe_to_post`, and the claim is never reported safe to post again for a new draft.
 
 ### Featured tweet engagement band
 

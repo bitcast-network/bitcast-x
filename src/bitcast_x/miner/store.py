@@ -670,36 +670,38 @@ class MinerStore:
             ).fetchone()
         return row is not None
 
-    def claim_accepts_correction(self, claim_id: str) -> bool:
-        """Return whether a consumed claim may carry a corrected tweet.
+    def rejected_claim_submissions(self, claim_id: str) -> tuple[str, ...]:
+        """Return the rejected submissions of a consumed claim that may carry a correction.
 
-        Validators consume a claim only by accepting a tweet for it, so a claim this miner
-        marked consumed stays usable for them while every submission citing it holds a final
-        validator rejection. Pending or attributed submissions, local rejections such as a
-        resumed history, and claims from an earlier history never qualify.
+        Empty unless the claim was consumed in the current history and every submission citing
+        it holds a final rejection synced from the results API. Pending or attributed
+        submissions, local rejections such as a resumed history, and claims from an earlier
+        history never qualify. A synced rejection may still have passed attribution (its brief
+        check failed), so callers confirm each attribution before accepting a correction.
         """
 
         with self._connect() as connection:
-            row = connection.execute(
+            rows = connection.execute(
                 """
-                SELECT 1 FROM events claim
+                SELECT submission.event_id, submission.status, submission.rejection_reason
+                FROM events claim
+                JOIN events submission
+                  ON submission.kind = 'submission'
+                 AND json_extract(submission.payload_json, '$.claim_id') = claim.event_id
                 WHERE claim.event_id = ? AND claim.kind = 'claim' AND claim.status = ?
                   AND claim.batch_history_id = COALESCE(
                       (SELECT history_id FROM history_state WHERE singleton = 1), ''
                   )
-                  AND NOT EXISTS (
-                      SELECT 1 FROM events submission
-                      WHERE submission.kind = 'submission'
-                        AND json_extract(submission.payload_json, '$.claim_id') = claim.event_id
-                        AND (
-                            submission.status != ?
-                            OR submission.rejection_reason IS NOT NULL
-                        )
-                  )
+                ORDER BY submission.event_id
                 """,
-                (claim_id, EventStatus.CONSUMED.value, EventStatus.REJECTED.value),
-            ).fetchone()
-        return row is not None
+                (claim_id, EventStatus.CONSUMED.value),
+            ).fetchall()
+        if any(
+            row["status"] != EventStatus.REJECTED.value or row["rejection_reason"] is not None
+            for row in rows
+        ):
+            return ()
+        return tuple(str(row["event_id"]) for row in rows)
 
     def queued(self, *, limit: int) -> list[tuple[ProtocolEvent, int]]:
         """Return unbatched events in stable insertion order with their creation times."""

@@ -335,13 +335,8 @@ class MinerControlService:
                 raise ProtocolError("claim campaign does not match submission campaign")
             if claim.get("creator_x_id") != creator_x_id:
                 raise ProtocolError("claim creator does not match submission creator")
-            # A claim stays usable after its earlier tweets were rejected, so a creator who
-            # submitted the wrong post can correct it; it is never reopened for new drafts.
-            if not (
-                claim.get("usability", {}).get("safe_to_post", False)
-                or self.sdk.engine.store.claim_accepts_correction(claim_id)
-            ):
-                raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
+            if not claim.get("usability", {}).get("safe_to_post", False):
+                await self._require_correctable_claim(claim_id)
             operation_snapshot_id = str(claim["campaign_snapshot_id"])
             operation_ecosystem_ids = tuple(claim.get("ecosystem_ids", []))
         else:
@@ -391,6 +386,32 @@ class MinerControlService:
         if submission is None:
             raise ProtocolError("durable submission disappeared")
         return submission
+
+    async def _require_correctable_claim(self, claim_id: str) -> None:
+        """Refuse a consumed claim unless validators rejected the attribution of all its tweets.
+
+        Validators consume a claim only by accepting a tweet's attribution, so a creator who
+        submitted the wrong post can correct it. A tweet rejected only by the brief check kept
+        its attribution, which consumed the claim. The claim is never reopened for new drafts.
+        """
+
+        store = self.sdk.engine.store
+        rejected = store.rejected_claim_submissions(claim_id)
+        if rejected and self.results_client is not None:
+            results = await asyncio.gather(
+                *(self.results_client.submission(submission_id) for submission_id in rejected)
+            )
+            # Re-read after awaiting: the caller queues without yielding, so a correction
+            # queued meanwhile by a concurrent request is seen here.
+            if (
+                all(
+                    (result.get("attribution") or {}).get("status") == "rejected"
+                    for result in results
+                )
+                and store.rejected_claim_submissions(claim_id) == rejected
+            ):
+                return
+        raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
 
     @staticmethod
     def _claim_resource(receipt: dict[str, object]) -> dict[str, Any]:
