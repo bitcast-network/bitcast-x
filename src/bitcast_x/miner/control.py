@@ -335,7 +335,12 @@ class MinerControlService:
                 raise ProtocolError("claim campaign does not match submission campaign")
             if claim.get("creator_x_id") != creator_x_id:
                 raise ProtocolError("claim creator does not match submission creator")
-            if not claim.get("usability", {}).get("safe_to_post", False):
+            # A claim stays usable after its earlier tweets were rejected, so a creator who
+            # submitted the wrong post can correct it; it is never reopened for new drafts.
+            if not (
+                claim.get("usability", {}).get("safe_to_post", False)
+                or self.sdk.engine.store.claim_accepts_correction(claim_id)
+            ):
                 raise OperationError(ErrorCode.CLAIM_NOT_SAFE_TO_POST, "claim is not safe to post")
             operation_snapshot_id = str(claim["campaign_snapshot_id"])
             operation_ecosystem_ids = tuple(claim.get("ecosystem_ids", []))

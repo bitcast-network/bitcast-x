@@ -670,6 +670,37 @@ class MinerStore:
             ).fetchone()
         return row is not None
 
+    def claim_accepts_correction(self, claim_id: str) -> bool:
+        """Return whether a consumed claim may carry a corrected tweet.
+
+        Validators consume a claim only by accepting a tweet for it, so a claim this miner
+        marked consumed stays usable for them while every submission citing it holds a final
+        validator rejection. Pending or attributed submissions, local rejections such as a
+        resumed history, and claims from an earlier history never qualify.
+        """
+
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 FROM events claim
+                WHERE claim.event_id = ? AND claim.kind = 'claim' AND claim.status = ?
+                  AND claim.batch_history_id = COALESCE(
+                      (SELECT history_id FROM history_state WHERE singleton = 1), ''
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM events submission
+                      WHERE submission.kind = 'submission'
+                        AND json_extract(submission.payload_json, '$.claim_id') = claim.event_id
+                        AND (
+                            submission.status != ?
+                            OR submission.rejection_reason IS NOT NULL
+                        )
+                  )
+                """,
+                (claim_id, EventStatus.CONSUMED.value, EventStatus.REJECTED.value),
+            ).fetchone()
+        return row is not None
+
     def queued(self, *, limit: int) -> list[tuple[ProtocolEvent, int]]:
         """Return unbatched events in stable insertion order with their creation times."""
 
