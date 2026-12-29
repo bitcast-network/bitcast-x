@@ -370,6 +370,25 @@ async def test_failing_searches_delay_a_settlement_pass_by_minutes_at_most(
         assert (await provider.fetch_engagements("1")).provider_available
 
 
+async def test_search_waiting_its_turn_is_not_sent_once_an_earlier_one_is_refused() -> None:
+    searches = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
+        if request.url.path != "/twitter":
+            return httpx.Response(200, json={"users": []})
+        searches += 1
+        # The refusal arrives while the second search waits for its turn.
+        await asyncio.sleep(0.02)
+        return _full_search(300)
+
+    async with desearch(handler, searches_per_minute=600) as provider:
+        results = await asyncio.gather(*(provider.fetch_engagements(item) for item in ("1", "2")))
+
+    assert searches == 1
+    assert not any(item.provider_available for item in results)
+
+
 async def test_long_refusal_never_holds_settlement_and_stops_searches_until_it_passes(
     clock: SimpleNamespace,
 ) -> None:

@@ -311,14 +311,17 @@ class DesearchProvider:
         """Wait until the next search may start; False while searches are paused."""
 
         async with self._search_turn:
-            now = time.monotonic()
-            if self._search_not_before - now > _SEARCH_MAX_WAIT_SECONDS:
-                return False
-            start = max(now, self._next_search, self._search_not_before)
-            if start > now:
+            # A search already sent can hold the next one back while this one waits, so
+            # look again after every wait.
+            while True:
+                now = time.monotonic()
+                if self._search_not_before - now > _SEARCH_MAX_WAIT_SECONDS:
+                    return False
+                start = max(self._next_search, self._search_not_before)
+                if start <= now:
+                    self._next_search = now + self._search_interval
+                    return True
                 await asyncio.sleep(start - now)
-            self._next_search = start + self._search_interval
-            return True
 
     def _record_search(self, *, failed: bool, retry_after: float = 0.0) -> None:
         """Hold the next search for ``retry_after``, or for a pause after a run of failures."""
