@@ -17,6 +17,17 @@ _RETRYABLE = {408, 429, 500, 502, 503, 504}
 _NEGATIVE_TTL_SECONDS = 3600
 _NEGATIVE_CACHE_MAX = 4096
 
+# Desearch serves X search from capacity all its customers share. A search beyond it
+# is refused with a free 429 whose Retry-After gives the wait, usually seconds, and is
+# asked again after it, so a busy minute does not leave settlement without evidence.
+_SEARCH_PATH = "/twitter"
+# Settlement runs before weights are set, so searches must not hold it up for long. No
+# search waits longer than this for Desearch, and after this many failures in a row all
+# searches pause; until then they report unavailable without asking.
+_SEARCH_MAX_WAIT_SECONDS = 60.0
+_SEARCH_FAILURES_BEFORE_PAUSE = 8
+_SEARCH_PAUSE_SECONDS = 300.0
+
 
 class Tweet(BaseModel):
     """Stable normalized tweet evidence consumed by reconciliation and scoring."""
@@ -112,11 +123,12 @@ class DesearchProvider:
         timeout: float = 30.0,
         attempts: int = 3,
         retry_delay: float = 1.0,
+        searches_per_minute: float = 3.0,
         client: httpx.AsyncClient | None = None,
     ) -> None:
         if not api_key.strip():
             raise ValueError("Desearch API key cannot be empty")
-        if attempts <= 0 or retry_delay < 0:
+        if attempts <= 0 or retry_delay < 0 or searches_per_minute <= 0:
             raise ValueError("Desearch retry settings are invalid")
         self._base_url = base_url.rstrip("/")
         self._timeout = timeout
@@ -127,6 +139,11 @@ class DesearchProvider:
         self._headers = {"Authorization": api_key.strip()}
         # tweet_id -> monotonic expiry of the negative verdict.
         self._negative: dict[str, float] = {}
+        self._search_interval = 60.0 / searches_per_minute
+        self._search_turn = asyncio.Lock()
+        self._next_search = 0.0
+        self._search_not_before = 0.0
+        self._search_failures = 0
 
     def _prune_negative(self, now: float) -> None:
         """Drop expired negative verdicts and keep the cache bounded."""
@@ -188,7 +205,7 @@ class DesearchProvider:
         if quote_count != 0:
             lookups.append(
                 self._request_json(
-                    "/twitter",
+                    _SEARCH_PATH,
                     {"query": f"quoted_tweet_id:{tweet_id}", "sort": "Latest", "count": 100},
                 )
             )
@@ -253,10 +270,16 @@ class DesearchProvider:
         """GET with backoff on transport errors and transient statuses.
 
         Returns the first non-retryable response, the final retryable one, or
-        None when the final attempt failed in transport.
+        None when the final attempt failed in transport. Searches wait for their
+        turn, and one refused with a Retry-After is asked again after that wait
+        without using an attempt; None also means that searches are paused.
         """
 
-        for attempt in range(self._attempts):
+        search = path == _SEARCH_PATH
+        attempt = 0
+        while attempt < self._attempts:
+            if search and not await self._take_search_turn():
+                return None
             final = attempt + 1 == self._attempts
             try:
                 response = await self._client.get(
@@ -266,13 +289,52 @@ class DesearchProvider:
                     timeout=self._timeout,
                 )
             except httpx.HTTPError:
+                if search:
+                    self._record_search(failed=True)
                 if final:
                     return None
             else:
+                if search:
+                    retry_after = _retry_after(response)
+                    self._record_search(
+                        failed=response.status_code in _RETRYABLE, retry_after=retry_after or 0.0
+                    )
+                    if retry_after is not None:
+                        continue
                 if final or response.status_code not in _RETRYABLE:
                     return response
             await asyncio.sleep(self._retry_delay * (2**attempt))
+            attempt += 1
         return None
+
+    async def _take_search_turn(self) -> bool:
+        """Wait until the next search may start; False while searches are paused."""
+
+        async with self._search_turn:
+            now = time.monotonic()
+            if self._search_not_before - now > _SEARCH_MAX_WAIT_SECONDS:
+                return False
+            start = max(now, self._next_search, self._search_not_before)
+            if start > now:
+                await asyncio.sleep(start - now)
+            self._next_search = start + self._search_interval
+            return True
+
+    def _record_search(self, *, failed: bool, retry_after: float = 0.0) -> None:
+        """Hold the next search for ``retry_after``, or for a pause after a run of failures."""
+
+        self._search_failures = self._search_failures + 1 if failed else 0
+        if self._search_failures >= _SEARCH_FAILURES_BEFORE_PAUSE:
+            self._search_failures = 0
+            retry_after = max(retry_after, _SEARCH_PAUSE_SECONDS)
+        self._search_not_before = max(self._search_not_before, time.monotonic() + retry_after)
+
+
+def _retry_after(response: httpx.Response) -> float | None:
+    """Seconds a 429 asks to wait, or None for any other response or a missing value."""
+
+    value = response.headers.get("retry-after", "")
+    return float(value) if response.status_code == 429 and value.isdecimal() else None
 
 
 def _parse_desearch_tweet(payload: dict[str, Any]) -> Tweet | None:

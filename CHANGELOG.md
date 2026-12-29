@@ -6,6 +6,15 @@ campaign-manifest, and event-schema versions documented in `docs/protocol.md`.
 
 ## [3.1.0] - Unreleased
 
+### Paced Desearch quote searches
+
+- Space quote searches evenly at `BITCAST_X_DESEARCH_SEARCHES_PER_MINUTE` (default 3) and ask a
+  refused search (HTTP 429) again after the wait Desearch gives. After eight failures in a row
+  searches pause for five minutes, so an outage does not hold up weights. Settlement used to retry
+  every quoted post in bursts, ignoring that wait; when Desearch ran short of capacity on 2026-12-28
+  a campaign was refused for three hours and settled without some engagers. Scoring and reward rules
+  are unchanged.
+
 ### Open-campaign submission results
 
 - Return every open-campaign submission's identity with its rejection or pending result, so

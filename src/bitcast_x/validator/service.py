@@ -250,6 +250,7 @@ class ValidatorService:
         x_provider = DesearchProvider(
             settings.desearch_api_key,
             timeout=settings.request_timeout_seconds,
+            searches_per_minute=settings.desearch_searches_per_minute,
         )
         stack.push_async_callback(x_provider.close)
         short_links = ShortLinkResolver(
