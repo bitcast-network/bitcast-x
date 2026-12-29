@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     validator_max_concurrency: int = Field(default=16, ge=1, le=256)
     validator_preview_max_concurrency: int = Field(default=2, ge=1, le=16)
     desearch_api_key: str | None = Field(default=None, repr=False)
+    # Desearch asks an account to spread its X searches evenly, about 10 a minute in all.
+    desearch_searches_per_minute: float = Field(default=3.0, gt=0)
     openrouter_api_key: str | None = Field(default=None, repr=False)
     llm_tweet_max_length: int = Field(default=10_000, ge=1, le=100_000)
     enable_data_publish: bool = True

@@ -62,6 +62,14 @@ campaign settles without tweets whose post still cannot be fetched; a fetched tw
 engagement lookup is still failing settles on its baseline and the engagers that were found, and
 the validator logs `scoring tweet with incomplete engagement evidence`.
 
+Quote searches are spaced to `BITCAST_X_DESEARCH_SEARCHES_PER_MINUTE` (default 3), because Desearch
+serves X search from capacity its customers share and refuses bursts. A refused search (HTTP 429) is
+free; it is asked again after the wait Desearch gives. Searches run before weights are set, so after
+eight failures in a row they pause for five minutes and report unavailable without a request, as
+they do while Desearch asks for a wait of more than a minute. Desearch asks an account to keep to
+about 10 searches a minute, so lower the rate if several services share the key. Settling 23 quoted
+posts takes about eight minutes at the default.
+
 ### Floor-first weights and pricing
 
 Weights pay each miner 115% of its USD floors and give the rest to the miner with the largest

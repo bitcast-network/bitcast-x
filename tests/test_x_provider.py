@@ -1,5 +1,6 @@
 """Tests for independent normalized X evidence fetching."""
 
+import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -20,6 +21,7 @@ Handler = Callable[[httpx.Request], Awaitable[httpx.Response]]
 async def desearch(handler: Handler, **options: Any) -> AsyncIterator[DesearchProvider]:
     """Yield a provider whose HTTP traffic is served by ``handler``."""
 
+    options.setdefault("searches_per_minute", 1e9)
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         yield DesearchProvider("secret", client=client, **options)
 
@@ -279,6 +281,135 @@ async def test_identity_engagements_deduplicate_renames_and_skip_unknown_ids() -
         "invalid": "retweet",
         "renamed": "quote",
     }
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A clock the provider reads and its sleeps advance."""
+
+    state = SimpleNamespace(now=1_000.0)
+
+    async def sleep(seconds: float) -> None:
+        state.now += seconds
+
+    monkeypatch.setattr(x_provider, "time", SimpleNamespace(monotonic=lambda: state.now))
+    monkeypatch.setattr(x_provider.asyncio, "sleep", sleep)
+    return state
+
+
+def _full_search(retry_after: int) -> httpx.Response:
+    return httpx.Response(
+        429,
+        headers={"retry-after": str(retry_after)},
+        json={"error_code": "x_search_at_capacity", "retry_after_seconds": retry_after},
+    )
+
+
+async def test_settlement_searches_are_spaced_but_post_lookups_are_not(
+    clock: SimpleNamespace,
+) -> None:
+    started: dict[str, list[float]] = {}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        started.setdefault(request.url.path, []).append(clock.now - 1_000)
+        return httpx.Response(200, json=[])
+
+    async with desearch(handler, searches_per_minute=3) as provider:
+        for tweet_id in ("1", "2", "3"):
+            await provider.fetch_tweet_by_id(tweet_id)
+        assert clock.now == 1_000
+        await asyncio.gather(*(provider.fetch_engagements(item) for item in ("1", "2", "3")))
+
+    assert started["/twitter"] == [0, 20, 40]
+
+
+async def test_search_refused_for_capacity_is_asked_again_after_the_given_wait(
+    clock: SimpleNamespace,
+) -> None:
+    asked: list[float] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/twitter":
+            return httpx.Response(200, json={"users": []})
+        asked.append(clock.now - 1_000)
+        return _full_search(5) if len(asked) <= 4 else httpx.Response(200, json=[])
+
+    async with desearch(handler, attempts=1) as provider:
+        result = await provider.fetch_engagements("123")
+
+    assert result.provider_available is True
+    assert asked == pytest.approx([0, 5, 10, 15, 20])
+
+
+@pytest.mark.parametrize("status", [429, 503])
+async def test_failing_searches_delay_a_settlement_pass_by_minutes_at_most(
+    clock: SimpleNamespace, status: int
+) -> None:
+    searches = 0
+    healthy = False
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
+        if request.url.path != "/twitter":
+            return httpx.Response(200, json={"users": [{"username": "Alice"}]})
+        searches += 1
+        if healthy:
+            return httpx.Response(200, json=[])
+        return _full_search(1) if status == 429 else httpx.Response(status)
+
+    async with desearch(handler, searches_per_minute=3) as provider:
+        posts = [str(item) for item in range(23)]
+        results = await asyncio.gather(*(provider.fetch_engagements(item) for item in posts))
+        assert not any(item.provider_available for item in results)
+        assert results[0].engagements == {"alice": "retweet"}
+        assert searches <= x_provider._SEARCH_FAILURES_BEFORE_PAUSE + 1
+        assert clock.now - 1_000 <= 240
+
+        healthy = True
+        clock.now += x_provider._SEARCH_PAUSE_SECONDS
+        assert (await provider.fetch_engagements("1")).provider_available
+
+
+async def test_search_waiting_its_turn_is_not_sent_once_an_earlier_one_is_refused() -> None:
+    searches = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
+        if request.url.path != "/twitter":
+            return httpx.Response(200, json={"users": []})
+        searches += 1
+        # The refusal arrives while the second search waits for its turn.
+        await asyncio.sleep(0.02)
+        return _full_search(300)
+
+    async with desearch(handler, searches_per_minute=600) as provider:
+        results = await asyncio.gather(*(provider.fetch_engagements(item) for item in ("1", "2")))
+
+    assert searches == 1
+    assert not any(item.provider_available for item in results)
+
+
+async def test_long_refusal_never_holds_settlement_and_stops_searches_until_it_passes(
+    clock: SimpleNamespace,
+) -> None:
+    searches = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal searches
+        if request.url.path != "/twitter":
+            return httpx.Response(200, json={"users": []})
+        searches += 1
+        return _full_search(3600) if searches == 1 else httpx.Response(200, json=[])
+
+    async with desearch(handler) as provider:
+        first = await provider.fetch_engagements("1")
+        second = await provider.fetch_engagements("2")
+        assert (searches, clock.now) == (1, 1_000)
+        clock.now += 3600
+        third = await provider.fetch_engagements("3")
+
+    assert not first.provider_available and not second.provider_available
+    assert third.provider_available and searches == 2
 
 
 @pytest.mark.parametrize("x_id", ["", "alice", "-1", "1.2"])
